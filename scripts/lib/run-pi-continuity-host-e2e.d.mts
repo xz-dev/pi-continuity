@@ -3,6 +3,8 @@ export interface PrepareHostOptions {
 	label: string;
 	sha: string;
 	cacheRoot: string;
+	/** Test seam: returns a directory holding the model data for the host AI version. */
+	modelDataSource?: (version: string, workRoot: string, env: NodeJS.ProcessEnv) => Promise<string>;
 }
 
 export function prepareHost(options: PrepareHostOptions): Promise<string>;

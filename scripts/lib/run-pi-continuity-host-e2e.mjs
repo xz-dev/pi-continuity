@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const requiredNode = [22, 19, 0];
-const hostBuildRecipeVersion = "5";
+const hostBuildRecipeVersion = "6";
 const buildMarker = ".pi-continuity-host-e2e-built-v1";
 const buildManifest = ".pi-continuity-host-e2e-build-v1.json";
 const requiredOutputs = [
@@ -23,6 +23,27 @@ const requiredOutputs = [
 	"packages/coding-agent/dist/index.js",
 ];
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const modelDataPackage = "@earendil-works/pi-ai";
+const modelDataDirectory = "packages/ai/src/providers/data";
+
+/** The model data a host was built with: its own AI version and the copied data manifest. */
+async function hostModelData(hostRoot) {
+	const { version } = JSON.parse(await readFile(join(hostRoot, "packages/ai/package.json"), "utf8"));
+	const manifest = await readFile(join(hostRoot, modelDataDirectory, ".manifest.json"));
+	return { package: modelDataPackage, version, manifestSha256: createHash("sha256").update(manifest).digest("hex") };
+}
+
+/**
+ * Generated model data is gitignored and hydrating it reads today's live catalogs, which older
+ * host revisions can no longer validate (for example a removed provider). The registry package
+ * published for the host's own AI version ships the matching data snapshot.
+ */
+async function packPublishedModelData(version, workRoot, env) {
+	const output = await run("npm", ["pack", `${modelDataPackage}@${version}`, "--json", "--pack-destination", workRoot], { env });
+	const [packed] = JSON.parse(output);
+	await run("tar", ["-xzf", join(workRoot, packed.filename), "-C", workRoot]);
+	return join(workRoot, "package/dist/providers/data");
+}
 
 function assertSupportedNode() {
 	const actual = process.versions.node.split(".").map(Number);
@@ -71,13 +92,12 @@ async function capture(command, args) {
 	return stdout.trim();
 }
 
-function expectedManifest(source, sha, modelData) {
+function expectedManifest(source, sha) {
 	return {
 		schemaVersion: 1,
 		recipeVersion: hostBuildRecipeVersion,
 		source,
 		sha,
-		modelData,
 		nodeMajor: Number(process.versions.node.split(".")[0]),
 		platform: platform(),
 		arch: arch(),
@@ -96,8 +116,9 @@ async function inspectHostCache(hostRoot, expected) {
 
 	try {
 		assert.equal((await readFile(join(hostRoot, buildMarker), "utf8")).trim(), expected.sha, "build marker SHA differs");
-		const manifest = JSON.parse(await readFile(join(hostRoot, buildManifest), "utf8"));
+		const { modelData, ...manifest } = JSON.parse(await readFile(join(hostRoot, buildManifest), "utf8"));
 		assert.deepEqual(manifest, expected, "build manifest differs from the current recipe");
+		assert.deepEqual(modelData, await hostModelData(hostRoot), "model data differs from the recorded published snapshot");
 		assert.equal(await capture("git", ["-C", hostRoot, "rev-parse", "HEAD"]), expected.sha, "repository HEAD differs");
 		const origin = await canonicalSource(await capture("git", ["-C", hostRoot, "remote", "get-url", "origin"]));
 		assert.equal(origin, expected.source, "repository origin differs");
@@ -156,17 +177,10 @@ async function publishHost(staging, hostRoot, expected, label) {
 }
 
 /** @internal Test coverage imports this one seam to exercise the real cache lifecycle. */
-export async function prepareHost({ source, label, sha, cacheRoot }) {
+export async function prepareHost({ source, label, sha, cacheRoot, modelDataSource = packPublishedModelData }) {
 	assert.match(sha, /^[0-9a-f]{40}$/, `${label} host SHA must be exact`);
 	const sourceIdentity = await canonicalSource(source);
-	const modelDataRoot = join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))), "providers/data");
-	const modelDataPackage = JSON.parse(await readFile(join(modelDataRoot, "../../../package.json"), "utf8"));
-	const modelData = {
-		package: modelDataPackage.name,
-		version: modelDataPackage.version,
-		manifestSha256: createHash("sha256").update(await readFile(join(modelDataRoot, ".manifest.json"))).digest("hex"),
-	};
-	const expected = expectedManifest(sourceIdentity, sha, modelData);
+	const expected = expectedManifest(sourceIdentity, sha);
 	const hostKey = label.replaceAll("/", "--");
 	const environmentKey = `recipe-${hostBuildRecipeVersion}-node-${expected.nodeMajor}-${expected.platform}-${expected.arch}`;
 	const hostRoot = join(cacheRoot, "hosts", hostKey, environmentKey, sha);
@@ -189,15 +203,21 @@ export async function prepareHost({ source, label, sha, cacheRoot }) {
 
 		const env = { ...process.env, PI_OFFLINE: "1" };
 		await run("npm", ["--prefix", staging, "ci", "--ignore-scripts"], { env });
-		// Use the lockfile-pinned SDK's complete published data, not today's live catalogs.
-		// The host's own validator rejects incompatible providers, structure or hashes.
-		const hostAi = JSON.parse(await readFile(join(staging, "packages/ai/package.json"), "utf8"));
-		assert.equal(hostAi.version, modelData.version, "Model data must match the pinned host AI version");
-		await cp(modelDataRoot, join(staging, "packages/ai/src/providers/data"), { recursive: true });
+		// Copy the published data for this host's AI version, let the host's own validator check it,
+		// then use the offline AI build so compilation itself cannot refresh provider catalogs.
+		const { version } = JSON.parse(await readFile(join(staging, "packages/ai/package.json"), "utf8"));
+		const dataRoot = await mkdtemp(join(dirname(hostRoot), `.${sha}.model-data-`));
+		try {
+			const data = await modelDataSource(version, dataRoot, env);
+			await rm(join(staging, modelDataDirectory), { recursive: true, force: true });
+			await cp(data, join(staging, modelDataDirectory), { recursive: true });
+		} finally {
+			await rm(dataRoot, { recursive: true, force: true });
+		}
 		await run("npm", ["--prefix", staging, "run", "check:model-data"], { env });
 		await run("npm", ["--prefix", staging, "run", "build:offline"], { env });
 		await writeFile(join(staging, buildMarker), `${sha}\n`);
-		await writeFile(join(staging, buildManifest), `${JSON.stringify(expected, null, 2)}\n`);
+		await writeFile(join(staging, buildManifest), `${JSON.stringify({ ...expected, modelData: await hostModelData(staging) }, null, 2)}\n`);
 		const built = await inspectHostCache(staging, expected);
 		assert(built.valid, `${label} produced an invalid host cache: ${built.reason}`);
 		return await publishHost(staging, hostRoot, expected, label);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,20 +17,20 @@ async function run(command: string, args: string[], cwd?: string) {
 	return execFileAsync(command, args, { cwd, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" } });
 }
 
-async function createHostFixture(aiVersion = "0.85.1") {
+async function createHostFixture() {
 	const root = await mkdtemp(join(tmpdir(), "pi-continuity-host-cache-"));
 	const counters = await mkdtemp(`${buildCounterRoot}-`);
 	fixtures.push(root, counters);
 	const source = join(root, "source");
 	await mkdir(join(source, "scripts"), { recursive: true });
 	await mkdir(join(source, "packages/ai"), { recursive: true });
-	await writeFile(join(source, "packages/ai/package.json"), JSON.stringify({ version: aiVersion }));
+	await writeFile(join(source, "packages/ai/package.json"), JSON.stringify({ version: "0.85.1" }));
 	await writeFile(
 		join(source, "package.json"),
 		JSON.stringify({
 			name: "fake-pi-host",
 			version: "1.0.0",
-			scripts: { "check:model-data": "node scripts/output.mjs hydrate", "build:offline": "node scripts/output.mjs all" },
+			scripts: { "check:model-data": "node scripts/output.mjs check", "build:offline": "node scripts/output.mjs all" },
 		}),
 	);
 	await writeFile(join(source, "package-lock.json"), JSON.stringify({ name: "fake-pi-host", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "fake-pi-host", version: "1.0.0" } } }));
@@ -40,7 +41,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const command = process.argv[2];
 const outputs = {
-  hydrate: ["hydrate-count", []],
+  check: ["data-check-count", []],
   all: ["coding-build-count", ["packages/chord/dist/index.js", "packages/chord/dist/context/index.js", "packages/telemetry/dist/index.js", "packages/tui/dist/index.js", "packages/ai/dist/index.js", "packages/ai/dist/compat.js", "packages/agent/dist/index.js", "packages/coding-agent/dist/index.js"]],
 };
 const [counter, files] = outputs[command];
@@ -57,6 +58,20 @@ for (const file of files) { await mkdir(resolve(root, file, ".."), { recursive: 
 	return { root, counters, source, sha: stdout.trim(), cacheRoot: join(root, "cache") };
 }
 
+/** Stands in for the registry package: records requested versions and writes one data snapshot. */
+function publishedData(manifest = '{"snapshot":"published"}') {
+	const versions: string[] = [];
+	const source = async (version: string, workRoot: string) => {
+		versions.push(version);
+		const data = join(workRoot, "data");
+		await mkdir(data, { recursive: true });
+		await writeFile(join(data, ".manifest.json"), manifest);
+		await writeFile(join(data, "provider.json"), "{}");
+		return data;
+	};
+	return { versions, source };
+}
+
 async function countBuilds(root: string) {
 	try {
 		return (await readFile(join(root, "coding-build-count"), "utf8")).trim().split("\n").length;
@@ -70,20 +85,12 @@ afterEach(async () => {
 });
 
 describe("host E2E build cache", () => {
-	it("rejects model data for a different host AI version before building", async () => {
-		const fixture = await createHostFixture("0.84.2");
-		await expect(prepareHost({
-			source: fixture.source, label: "fixture/pi", sha: fixture.sha, cacheRoot: fixture.cacheRoot,
-		})).rejects.toThrow("Model data must match the pinned host AI version");
-		expect(await countBuilds(fixture.counters)).toBe(0);
-	});
-
 	it("rejects matching markers with a wrong HEAD or missing output and self-heals offline", async () => {
 		const fixture = await createHostFixture();
 		const originalCounterRoot = process.env.E2E_FIXTURE_COUNTER_ROOT;
 		process.env.E2E_FIXTURE_COUNTER_ROOT = fixture.counters;
 		try {
-			const options = { source: fixture.source, label: "fixture/pi", sha: fixture.sha, cacheRoot: fixture.cacheRoot };
+			const options = { source: fixture.source, label: "fixture/pi", sha: fixture.sha, cacheRoot: fixture.cacheRoot, modelDataSource: publishedData().source };
 			const hostRoot = await prepareHost(options);
 			expect(await countBuilds(fixture.counters)).toBe(1);
 
@@ -110,25 +117,47 @@ describe("host E2E build cache", () => {
 			const repairedOutput = await prepareHost(options);
 			expect(await readFile(join(repairedOutput, "packages/ai/dist/compat.js"), "utf8")).toContain("export");
 			expect(await countBuilds(fixture.counters)).toBe(3);
-
-			const wrongDataManifest = JSON.parse(matchingManifest);
-			wrongDataManifest.modelData.manifestSha256 = "0".repeat(64);
-			await writeFile(manifestPath, JSON.stringify(wrongDataManifest));
-			await prepareHost(options);
-			expect(await readFile(manifestPath, "utf8")).toBe(matchingManifest);
-			expect(await countBuilds(fixture.counters)).toBe(4);
 		} finally {
 			if (originalCounterRoot === undefined) delete process.env.E2E_FIXTURE_COUNTER_ROOT;
 			else process.env.E2E_FIXTURE_COUNTER_ROOT = originalCounterRoot;
 		}
 	}, 20_000);
 
+	it("copies the published model data for the host AI version and rebuilds when it changes", async () => {
+		const fixture = await createHostFixture();
+		const originalCounterRoot = process.env.E2E_FIXTURE_COUNTER_ROOT;
+		process.env.E2E_FIXTURE_COUNTER_ROOT = fixture.counters;
+		try {
+			const published = publishedData();
+			const options = { source: fixture.source, label: "fixture/pi", sha: fixture.sha, cacheRoot: fixture.cacheRoot, modelDataSource: published.source };
+			const hostRoot = await prepareHost(options);
+			expect(published.versions).toEqual(["0.85.1"]);
+			expect(await readFile(join(hostRoot, "packages/ai/src/providers/data/.manifest.json"), "utf8")).toBe('{"snapshot":"published"}');
+			const manifest = JSON.parse(await readFile(join(hostRoot, ".pi-continuity-host-e2e-build-v1.json"), "utf8"));
+			expect(manifest.modelData).toEqual({
+				package: "@earendil-works/pi-ai", version: "0.85.1",
+				manifestSha256: createHash("sha256").update('{"snapshot":"published"}').digest("hex"),
+			});
+			expect((await readFile(join(fixture.counters, "data-check-count"), "utf8")).trim().split("\n")).toHaveLength(1);
+
+			expect(await prepareHost(options)).toBe(hostRoot);
+			expect(await countBuilds(fixture.counters)).toBe(1);
+			await writeFile(join(hostRoot, "packages/ai/src/providers/data/.manifest.json"), '{"snapshot":"live"}');
+			const rebuilt = await prepareHost(options);
+			expect(await readFile(join(rebuilt, "packages/ai/src/providers/data/.manifest.json"), "utf8")).toBe('{"snapshot":"published"}');
+			expect(await countBuilds(fixture.counters)).toBe(2);
+		} finally {
+			if (originalCounterRoot === undefined) delete process.env.E2E_FIXTURE_COUNTER_ROOT;
+			else process.env.E2E_FIXTURE_COUNTER_ROOT = originalCounterRoot;
+		}
+	});
+
 	it("accepts one validated winner when concurrent builders publish the same entry", async () => {
 		const fixture = await createHostFixture();
 		const originalCounterRoot = process.env.E2E_FIXTURE_COUNTER_ROOT;
 		process.env.E2E_FIXTURE_COUNTER_ROOT = fixture.counters;
 		try {
-			const options = { source: fixture.source, label: "fixture/pi", sha: fixture.sha, cacheRoot: fixture.cacheRoot };
+			const options = { source: fixture.source, label: "fixture/pi", sha: fixture.sha, cacheRoot: fixture.cacheRoot, modelDataSource: publishedData().source };
 			const [first, second] = await Promise.all([prepareHost(options), prepareHost(options)]);
 			expect(second).toBe(first);
 			expect((await run("git", ["rev-parse", "HEAD"], first)).stdout.trim()).toBe(fixture.sha);
