@@ -20,4 +20,5 @@
 
 - [x] 4.1 Extend the transient progress state with one bounded snapshot exploration phase and verify scan/read work is distinguishable from provider waiting, no path or snapshot content is displayed, and all terminal paths clear the widget.
 - [x] 4.2 Update `README.md` to document capacity-only triggering, snapshot isolation, hard bounds, native fallback, and the breaking command default; verify the text against all three delta specs.
-- [ ] 4.3 Run `npm test`, `npm run check`, both pinned packed-host E2Es, `git diff --check`, and `openspec validate add-agentic-snapshot-compaction-fallback --strict`; report faux-provider evidence separately and stop before spec sync, archive, commit, or push.
+- [x] 4.3 Run `npm test`, `npm run check`, both pinned packed-host E2Es, `git diff --check`, and `openspec validate add-agentic-snapshot-compaction-fallback --strict`; report faux-provider evidence separately and stop before spec sync, archive, commit, or push.
+- [x] 4.4 Review snapshot privacy and active-path handling, evidence sourceId mapping, read-before-submit, over-long lines and the cumulative read budget, cancellation cleanup, and success-path reload; fix findings with failing-first tests, re-run both current hosts and both CI-pinned hosts, and record results in verification.md.
