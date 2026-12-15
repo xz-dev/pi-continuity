@@ -6,7 +6,6 @@ Provide reliable continuity extraction through a provider-facing tool-call form,
 
 ## Requirements
 
-
 ### Requirement: Extract continuity state through a dedicated tool form
 
 The continuity extractor SHALL request one dedicated tool call whose arguments contain the complete continuity result: a six-field semantic summary, bounded quotation selections, and bounded evidence retirement decisions. The extractor MUST NOT treat arbitrary assistant prose as a successful tool-form result. The tool form SHALL represent the same semantic fields, evidence kinds, retirement reasons, and safety limits as the existing continuity extraction contract.
@@ -26,7 +25,7 @@ The continuity extractor SHALL request one dedicated tool call whose arguments c
 
 ### Requirement: Validate the predeclared tool form without provider-specific forcing
 
-The extractor SHALL declare the complete continuity form as the named tool's JSON Schema before every synthesis attempt. It SHALL use the shared pi-ai tool-call validator as the structural acceptance boundary instead of maintaining a second continuity-specific JSON parser or top-level shape checker. It MUST NOT require provider-specific strict-mode discovery, constrained-sampling configuration, or forced-tool-choice mapping. Only one exact named continuity tool call whose arguments pass the declared schema can succeed.
+The extractor SHALL declare the complete continuity form as the named tool's JSON Schema before every synthesis attempt. It SHALL use the shared pi-ai tool-call validator as the structural acceptance boundary instead of maintaining a second continuity-specific JSON parser or top-level shape checker. It MUST NOT require provider-specific strict-mode discovery, constrained-sampling configuration, or forced-tool-choice mapping.
 
 #### Scenario: Named tool arguments match the declared schema
 
@@ -46,9 +45,14 @@ The extractor SHALL declare the complete continuity form as the named tool's JSO
 - **THEN** the extractor re-asks with the same declared tool and an explicit correction, subject to the bounded retry contract
 - **AND** no text or partial tool output is committed
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Only one exact named continuity tool call whose arguments pass the declared schema can succeed.
+
 ### Requirement: Preserve semantic and provenance validation after tool extraction
 
-Tool-call structure SHALL NOT replace local validation. The extension MUST continue to reject malformed or semantically unsafe arguments, including missing or extra fields, empty required strings, duplicate semantic list entries, aggregate item overflow, invalid quotation references, fabricated quotation text, unsupported retirements, and evidence or rendering budget overflow. Rejected quotations or retirements SHALL remain disclosed through existing coverage metadata when the semantic summary itself is usable.
+Tool-call structure SHALL NOT replace local validation. The extension MUST continue to reject malformed or semantically unsafe arguments, including missing or extra fields, empty required strings, duplicate semantic list entries, aggregate item overflow, invalid quotation references, fabricated quotation text, unsupported retirements, and evidence or rendering budget overflow.
 
 #### Scenario: Structurally valid but semantically invalid arguments
 
@@ -64,9 +68,14 @@ Tool-call structure SHALL NOT replace local validation. The extension MUST conti
 - **AND** rejected evidence counts remain disclosed
 - **AND** the rejected records do not authorize new work
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Rejected quotations or retirements SHALL remain disclosed through existing coverage metadata when the semantic summary itself is usable.
+
 ### Requirement: Preserve compaction, progress, and cache contracts
 
-Switching the extraction response format to a tool call SHALL preserve cancellation handling, `toolUse` handling, usage reporting, progress cleanup, manual `/continuity` behavior, automatic compaction ownership, and native fallback behavior. The synthesis request SHALL remain a separate one-off request with cache retention disabled and a fresh synthesis session identifier. Every bounded retry SHALL preserve those cache options. The dedicated tool definition SHALL NOT be added to the main agent tool set or alter main-session prompt-cache behavior.
+Switching the extraction response format to a tool call SHALL preserve cancellation handling, `toolUse` handling, usage reporting, progress cleanup, manual `/continuity` behavior, automatic compaction ownership, and native fallback behavior. The synthesis request SHALL remain a separate one-off request with cache retention disabled and a fresh synthesis session identifier. Every bounded retry SHALL preserve those cache options.
 
 #### Scenario: Tool-call extraction is cancelled or fails
 
@@ -82,6 +91,11 @@ Switching the extraction response format to a tool call SHALL preserve cancellat
 - **THEN** the synthesis request keeps `cacheRetention: "none"` and a fresh session identifier
 - **AND** the tool definition is scoped to that synthesis request only
 - **AND** the main conversation's cacheable request prefix and active tool set are unchanged
+
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** The dedicated tool definition SHALL NOT be added to the main agent tool set or alter main-session prompt-cache behavior.
 
 ### Requirement: Verify the tool-call and retry contracts
 

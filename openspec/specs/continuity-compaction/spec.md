@@ -8,9 +8,7 @@ Preserve the user's effective intent and the information needed to continue work
 
 ### Requirement: Preserve the simplified continuity lifecycle
 
-The extension SHALL make `/continuity` compact-and-continue by default: it requests one manual compaction and, after a successful continuity or native-fallback commit, enqueues one hidden extension continuation message and starts one assistant turn. The exact optional argument `continue` SHALL select the same compact-and-continue behavior explicitly. The exact optional argument `no-continue` SHALL request the same continuity-owned manual compaction without enqueueing a continuation message or starting an assistant turn as a consequence of that command. Unsupported arguments MUST NOT start compaction and SHALL display `Usage: /continuity [continue|no-continue]`.
-
-In an otherwise idle session without independently queued work, completion of `/continuity no-continue` SHALL leave the session waiting for the user's next input. Retained `Open` or `Next` items SHALL NOT authorize the compact-only mode to resume work, and invoking any mode SHALL NOT by itself mark historical work complete or clear retained task state. Ordinary `/compact` SHALL remain native; automatic threshold and overflow compaction SHALL remain scheduled by Pi. The extension MUST NOT add configuration, task-lock commands, checkpoint status management, or another continuation/retry scheduler.
+The extension SHALL make `/continuity` compact-and-continue by default: it requests one manual compaction and, after a successful continuity or native-fallback commit, enqueues one hidden extension continuation message and starts one assistant turn. The exact optional argument `continue` SHALL select the same compact-and-continue behavior explicitly.
 
 #### Scenario: Default manual continuity succeeds
 
@@ -96,6 +94,16 @@ In an otherwise idle session without independently queued work, completion of `/
 - **AND** automatic compaction can receive a continuity summary without an extension-started turn or additional retry
 - **AND** Pi retains responsibility for existing queued work and automatic compact-and-retry behavior
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** The exact optional argument `no-continue` SHALL request the same continuity-owned manual compaction without enqueueing a continuation message or starting an assistant turn as a consequence of that command.
+- **AND** Unsupported arguments MUST NOT start compaction and SHALL display `Usage: /continuity [continue|no-continue]`.
+- **AND** In an otherwise idle session without independently queued work, completion of `/continuity no-continue` SHALL leave the session waiting for the user's next input.
+- **AND** Retained `Open` or `Next` items SHALL NOT authorize the compact-only mode to resume work, and invoking any mode SHALL NOT by itself mark historical work complete or clear retained task state.
+- **AND** Ordinary `/compact` SHALL remain native; automatic threshold and overflow compaction SHALL remain scheduled by Pi.
+- **AND** The extension MUST NOT add configuration, task-lock commands, checkpoint status management, or another continuation/retry scheduler.
+
 ### Requirement: Keep user quotations separate from the semantic summary
 
 A successful continuity summary SHALL retain the semantic sections Task, Done when, Constraints, Established, Open, and Next, and SHALL separately identify selected user quotations and their original source locations. Quotations SHALL be historical evidence, not fresh instructions or proof of authority. The summary SHALL state that the selection is bounded and does not cover every user requirement.
@@ -134,7 +142,7 @@ Every accepted quotation SHALL be copied from an original user-text span on the 
 
 ### Requirement: Carry original evidence across repeated compactions
 
-Previously accepted quotations SHALL be reconstructed from their original current-branch sources, not from rewritten prior-summary prose. A quotation SHALL remain eligible for carry-forward when the model merely omits it from its response. Removal SHALL require an explicit retirement decision, unavailable source, or a disclosed budget decision. Explicit retirements SHALL identify the prior quotation and whether it was superseded, satisfied, or is outside the current task, and SHALL cite a verifiable newer original user span supporting that decision. Source validation does not prove that the cited text semantically justifies retirement.
+Previously accepted quotations SHALL be reconstructed from their original current-branch sources, not from rewritten prior-summary prose. A quotation SHALL remain eligible for carry-forward when the model merely omits it from its response. Removal SHALL require an explicit retirement decision, unavailable source, or a disclosed budget decision.
 
 #### Scenario: Model forgets an earlier constraint
 - **WHEN** a valid prior quotation says `未经确认不要推送` and the next extraction neither reselects nor explicitly retires it
@@ -165,11 +173,15 @@ Previously accepted quotations SHALL be reconstructed from their original curren
 - **THEN** the extension rebuilds from available branch sources rather than silently treating the older evidence as current
 - **AND** output distinguishes rebuilt selection from uninterrupted evidence carry-forward
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Explicit retirements SHALL identify the prior quotation and whether it was superseded, satisfied, or is outside the current task, and SHALL cite a verifiable newer original user span supporting that decision.
+- **AND** Source validation does not prove that the cited text semantically justifies retirement.
+
 ### Requirement: Derive continuity from replay-eligible original records
 
-For newly derived continuity content, the extension SHALL admit original records according to Pi's native whole-message history-replay exclusions, not according to whether their text describes success or failure. The extension SHALL additionally exclude otherwise empty messages on every supported host, including older/upstream hosts that retain them. Native comparison checks SHALL distinguish this intentional empty-message difference from unintended divergence. Records excluded by that policy MUST NOT contribute content to history or turn-prefix synthesis input, latest-step selection, auxiliary step-summary input, deterministic recap excerpts, newly collected file information, or content-derived budget estimates. Existing exclusions for extension-owned continuation wrappers SHALL remain in force. Eligibility SHALL constrain which original sources can contribute; it SHALL NOT require lossless reproduction of all eligible content.
-
-The extension SHALL preserve eligible actual tool results, including failures, and original user provenance. Protocol-generated placeholder results MUST NOT become recorded execution evidence. Eligibility filtering MUST NOT mutate the original session, change entry identifiers or compaction boundaries, alter usage accounting, or re-execute arbitrary third-party context hooks. The guarantee SHALL cover fresh derivation from available original records, not claim to cleanse untraceable content already embedded in previous summaries or file details or to change Pi's independently owned native fallback.
+For newly derived continuity content, the extension SHALL admit original records according to Pi's native whole-message history-replay exclusions, not according to whether their text describes success or failure. The extension SHALL additionally exclude otherwise empty messages on every supported host, including older/upstream hosts that retain them. Native comparison checks SHALL distinguish this intentional empty-message difference from unintended divergence.
 
 #### Scenario: Failed and aborted partial responses are not reintroduced
 - **GIVEN** original assistant responses with `error` and `aborted` statuses contain partial text and tool-call arguments that Pi excludes from replay
@@ -219,9 +231,20 @@ The extension SHALL preserve eligible actual tool results, including failures, a
 - **THEN** continuity preserves compatible carry-forward behavior without claiming that old content has been sanitized
 - **AND** it does not delete valid prior state by guessing which text or paths came from excluded records
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Records excluded by that policy MUST NOT contribute content to history or turn-prefix synthesis input, latest-step selection, auxiliary step-summary input, deterministic recap excerpts, newly collected file information, or content-derived budget estimates.
+- **AND** Existing exclusions for extension-owned continuation wrappers SHALL remain in force.
+- **AND** Eligibility SHALL constrain which original sources can contribute; it SHALL NOT require lossless reproduction of all eligible content.
+- **AND** The extension SHALL preserve eligible actual tool results, including failures, and original user provenance.
+- **AND** Protocol-generated placeholder results MUST NOT become recorded execution evidence.
+- **AND** Eligibility filtering MUST NOT mutate the original session, change entry identifiers or compaction boundaries, alter usage accounting, or re-execute arbitrary third-party context hooks.
+- **AND** The guarantee SHALL cover fresh derivation from available original records, not claim to cleanse untraceable content already embedded in previous summaries or file details or to change Pi's independently owned native fallback.
+
 ### Requirement: Separate source regions without changing retained context
 
-Continuity extraction SHALL distinguish prior summary state, newly summarized history, the prefix of an unfinished turn, original-source evidence, explicit compaction focus, and a separately labeled latest-model-step recap with subsequent user input. It SHALL apply replay eligibility to original source records and exclude known extension-owned continuation messages rather than promote orchestration text into human intent. Replay-eligible content in the unfinished-turn prefix SHALL remain source material for the active request. The extension MUST preserve Pi's retained recent context and compaction cut point rather than introducing its own tail-pruning or replay scheduler. The latest-step recap SHALL supply progress context without becoming an original user quotation source or new execution authority.
+Continuity extraction SHALL distinguish prior summary state, newly summarized history, the prefix of an unfinished turn, original-source evidence, explicit compaction focus, and a separately labeled latest-model-step recap with subsequent user input. It SHALL apply replay eligibility to original source records and exclude known extension-owned continuation messages rather than promote orchestration text into human intent.
 
 #### Scenario: The active request is in a split-turn prefix
 - **WHEN** Pi retains the latter part of a long turn while the user's task-defining message falls in the prefix to be summarized
@@ -239,9 +262,16 @@ Continuity extraction SHALL distinguish prior summary state, newly summarized hi
 - **THEN** the synthesis input includes that result as latest-step context separately from older history
 - **AND** the extraction policy reconciles Established, Open, and Next against the newer observation
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Replay-eligible content in the unfinished-turn prefix SHALL remain source material for the active request.
+- **AND** The extension MUST preserve Pi's retained recent context and compaction cut point rather than introducing its own tail-pruning or replay scheduler.
+- **AND** The latest-step recap SHALL supply progress context without becoming an original user quotation source or new execution authority.
+
 ### Requirement: Select one branch-local model step for handoff
 
-The extension SHALL select the latest replay-eligible original recorded assistant response on the current branch at the compaction snapshot, together with available actual tool results matched to that response's tool calls. A compaction boundary MUST NOT exclude an otherwise available eligible original step. Parallel calls in one response SHALL belong to one step. Selection SHALL skip replay-excluded responses even when they are newer or contain partial text, but MUST NOT substitute an earlier successful response for a newer eligible response merely because the eligible step contains a real tool failure or incomplete work. Selection MUST NOT import sibling-branch records or treat an extension message or generated recap as a model step. Missing results, incomplete eligible responses, and unavailable non-text material SHALL be identified without inventing outcomes. Subsequent eligible user messages present in the snapshot SHALL remain separate, newer context and SHALL take precedence over historical next actions, including when replay-excluded assistant records occur between them and the selected step.
+The extension SHALL select the latest replay-eligible original recorded assistant response on the current branch at the compaction snapshot, together with available actual tool results matched to that response's tool calls. A compaction boundary MUST NOT exclude an otherwise available eligible original step. Parallel calls in one response SHALL belong to one step.
 
 #### Scenario: One response calls several tools
 - **WHEN** the latest eligible assistant response calls two tools and both results are available
@@ -287,9 +317,17 @@ The extension SHALL select the latest replay-eligible original recorded assistan
 - **THEN** continuity selects that response rather than an older successful one
 - **AND** its incomplete status remains visible without implying successful completion
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Selection SHALL skip replay-excluded responses even when they are newer or contain partial text, but MUST NOT substitute an earlier successful response for a newer eligible response merely because the eligible step contains a real tool failure or incomplete work.
+- **AND** Selection MUST NOT import sibling-branch records or treat an extension message or generated recap as a model step.
+- **AND** Missing results, incomplete eligible responses, and unavailable non-text material SHALL be identified without inventing outcomes.
+- **AND** Subsequent eligible user messages present in the snapshot SHALL remain separate, newer context and SHALL take precedence over historical next actions, including when replay-excluded assistant records occur between them and the selected step.
+
 ### Requirement: Append a bounded latest-step recap to the continuity summary
 
-A successful continuity compaction with an available latest step SHALL append one labeled recap after the existing summary sections, not after Pi's retained messages in the complete model request. Its representation SHALL distinguish original textual records, an AI-generated summary, and deterministic excerpts. The six semantic fields and the dedicated continuity tool envelope SHALL remain unchanged. The recap SHALL contain source locators, identify its content as historical data rather than new instructions, and survive persistence as part of the committed summary. It MUST NOT re-execute tools, append a separate replay message, or change manual or automatic continuation ownership.
+A successful continuity compaction with an available latest step SHALL append one labeled recap after the existing summary sections, not after Pi's retained messages in the complete model request. Its representation SHALL distinguish original textual records, an AI-generated summary, and deterministic excerpts. The six semantic fields and the dedicated continuity tool envelope SHALL remain unchanged.
 
 #### Scenario: A short step fits
 - **WHEN** the latest step's textual representation fits the recap content budget
@@ -314,9 +352,15 @@ A successful continuity compaction with an available latest step SHALL append on
 - **THEN** that request receives the recap as part of the committed summary followed by Pi's retained messages
 - **AND** default manual compaction has not started an assistant turn merely to deliver it
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** The recap SHALL contain source locators, identify its content as historical data rather than new instructions, and survive persistence as part of the committed summary.
+- **AND** It MUST NOT re-execute tools, append a separate replay message, or change manual or automatic continuation ownership.
+
 ### Requirement: Recover from step-summary failure with disclosed head and tail excerpts
 
-For an oversized step whose auxiliary summary fails, is empty, incomplete, or over budget, or cannot be requested within the safe input budget, the extension SHALL use the first 1000 and last 2000 estimated tokens of the original textual step with an explicit `...` omission marker and a disclosure of missing middle content. Excerpts SHALL preserve Unicode boundaries, SHALL NOT overlap, and SHALL NOT be described as a complete step or verified outcome. The extension SHALL attach the host-provided session file path when available and entry identifiers with tool-call locators as applicable so the model can inspect original session records if needed. It MUST NOT invent an available transcript file, automatically retrieve it, or add another summary retry for this auxiliary operation.
+For an oversized step whose auxiliary summary fails, is empty, incomplete, or over budget, or cannot be requested within the safe input budget, the extension SHALL use the first 1000 and last 2000 estimated tokens of the original textual step with an explicit `...` omission marker and a disclosure of missing middle content. Excerpts SHALL preserve Unicode boundaries, SHALL NOT overlap, and SHALL NOT be described as a complete step or verified outcome.
 
 #### Scenario: The step-summary provider fails
 - **GIVEN** an oversized step begins with a tool invocation and ends with a failure result
@@ -339,9 +383,15 @@ For an oversized step whose auxiliary summary fails, is empty, incomplete, or ov
 - **THEN** the extension follows its cancellation path rather than turning cancellation into excerpt fallback
 - **AND** it makes no subsequent synthesis request or extension-started continuation for that cancelled attempt
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** The extension SHALL attach the host-provided session file path when available and entry identifiers with tool-call locators as applicable so the model can inspect original session records if needed.
+- **AND** It MUST NOT invent an available transcript file, automatically retrieve it, or add another summary retry for this auxiliary operation.
+
 ### Requirement: Account for recap cost without weakening existing safety bounds
 
-The recap content, labels, locators, subsequent user context, and any auxiliary request SHALL participate in the existing input, output, and rendered-summary safety checks. The head and tail allocations SHALL use the project's token estimator and SHALL be described as estimates, not exact tokenizer counts. The extension MUST NOT silently shrink the promised excerpt allocation, truncate semantic lists, or drop subsequent user corrections to manufacture a successful commit. If mandatory recap and summary content cannot fit, continuity SHALL disclose a bounded budget failure and allow native fallback. Auxiliary generation SHALL use the current model and authorized provider access, contribute available usage to the compaction total, honor cancellation, and remain outside the main agent tool set. A failed main continuity extraction SHALL retain its existing native fallback behavior regardless of recap success.
+The recap content, labels, locators, subsequent user context, and any auxiliary request SHALL participate in the existing input, output, and rendered-summary safety checks. The head and tail allocations SHALL use the project's token estimator and SHALL be described as estimates, not exact tokenizer counts. The extension MUST NOT silently shrink the promised excerpt allocation, truncate semantic lists, or drop subsequent user corrections to manufacture a successful commit.
 
 #### Scenario: The final summary cannot safely contain the fallback
 - **WHEN** semantic content, required scaffolding, and the head-and-tail recap cannot fit within the rendered-summary limit
@@ -353,9 +403,16 @@ The recap content, labels, locators, subsequent user context, and any auxiliary 
 - **THEN** those results are reported as mechanical coverage
 - **AND** AI-summary fidelity and correct continued behavior remain unverified until separately evaluated
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** If mandatory recap and summary content cannot fit, continuity SHALL disclose a bounded budget failure and allow native fallback.
+- **AND** Auxiliary generation SHALL use the current model and authorized provider access, contribute available usage to the compaction total, honor cancellation, and remain outside the main agent tool set.
+- **AND** A failed main continuity extraction SHALL retain its existing native fallback behavior regardless of recap success.
+
 ### Requirement: Update semantic state without silently changing intent
 
-The semantic extraction policy SHALL update prior state rather than restart from scratch or append another summary layer. It SHALL preserve still-effective positive and negative constraints even when recent conversation does not repeat them; prefer later explicit user corrections over earlier requirements; distinguish verified facts from uncertain assumptions; retain unanswered requests and pending user decisions; and distinguish completed work from active work. The active request SHALL include the latest unfulfilled user input, including a question, comparison, or decision request, and SHALL NOT be replaced by a historical plan or the summarizer's own assignment. Completed actions SHALL NOT become new next actions merely because their original request remains quoted. Exact paths, commands, identifiers, relevant values, failure messages, and rejected approaches SHALL be retained when necessary to continue. Tool inputs establish attempts, not successful outcomes; invalidated facts SHALL become unresolved rather than remain asserted as current facts.
+The semantic extraction policy SHALL update prior state rather than restart from scratch or append another summary layer. It SHALL preserve still-effective positive and negative constraints even when recent conversation does not repeat them; prefer later explicit user corrections over earlier requirements; distinguish verified facts from uncertain assumptions; retain unanswered requests and pending user decisions; and distinguish completed work from active work.
 
 #### Scenario: Positive and negative constraints remain distinct and effective
 - **WHEN** the user requires `只用上游公开 API` and `不要修改配置` and neither requirement has been withdrawn
@@ -391,9 +448,17 @@ The semantic extraction policy SHALL update prior state rather than restart from
 - **THEN** the attempted action is not described as a verified success
 - **AND** the missing result or required re-verification remains unresolved
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** The active request SHALL include the latest unfulfilled user input, including a question, comparison, or decision request, and SHALL NOT be replaced by a historical plan or the summarizer's own assignment.
+- **AND** Completed actions SHALL NOT become new next actions merely because their original request remains quoted.
+- **AND** Exact paths, commands, identifiers, relevant values, failure messages, and rejected approaches SHALL be retained when necessary to continue.
+- **AND** Tool inputs establish attempts, not successful outcomes; invalidated facts SHALL become unresolved rather than remain asserted as current facts.
+
 ### Requirement: Budget extraction without silent semantic-list slicing
 
-The extension SHALL distinguish a content-scaled summary target from actual SDK/model output limits and from abnormal-response safety bounds. The target SHALL account for the volume of state requiring summarization instead of assigning every extraction a fixed small output allowance. A complete result SHALL NOT be rejected solely for exceeding that soft target. Input, parse, quotation, and rendered-output bounds SHALL be mutually consistent with the effective budget and disclosed where they affect selection. Semantic lists SHALL use an aggregate safety ceiling rather than an unconditional 24-items-per-category limit. Lists that fit the enforced bounds SHALL NOT be truncated by position. If semantic extraction exceeds an enforced safety bound or is incomplete, the extension SHALL return no replacement and disclose the reason, allowing Pi's existing fallback.
+The extension SHALL distinguish a content-scaled summary target from actual SDK/model output limits and from abnormal-response safety bounds. The target SHALL account for the volume of state requiring summarization instead of assigning every extraction a fixed small output allowance. A complete result SHALL NOT be rejected solely for exceeding that soft target.
 
 #### Scenario: Twenty-five short independent items fit
 - **WHEN** a valid extraction contains 25 distinct short open items and fits the aggregate and total bounds
@@ -417,6 +482,14 @@ The extension SHALL distinguish a content-scaled summary target from actual SDK/
 - **WHEN** the provider returns a length-limited or incomplete extraction
 - **THEN** the extension identifies the result as incomplete, does not commit it as a valid continuity summary, and leaves fallback to Pi
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Input, parse, quotation, and rendered-output bounds SHALL be mutually consistent with the effective budget and disclosed where they affect selection.
+- **AND** Semantic lists SHALL use an aggregate safety ceiling rather than an unconditional 24-items-per-category limit.
+- **AND** Lists that fit the enforced bounds SHALL NOT be truncated by position.
+- **AND** If semantic extraction exceeds an enforced safety bound or is incomplete, the extension SHALL return no replacement and disclose the reason, allowing Pi's existing fallback.
+
 ### Requirement: Bound quotation selection and disclose coverage
 
 Quotation evidence SHALL have an independent budget. When valid evidence cannot all fit, the extension SHALL prefer constraints and corrections over task descriptions, use recency as a secondary ordering within a priority class, keep complete selected quotations, and disclose omitted evidence. The extension MUST NOT claim to have detected every semantic omission simply because its mechanical coverage counts are zero.
@@ -436,7 +509,7 @@ Quotation evidence SHALL have an independent budget. When valid evidence cannot 
 
 ### Requirement: Preserve file continuity in model-visible context
 
-Successful continuity compaction SHALL preserve the current branch's available cumulative read and modified file lists in compatible details, and SHALL include a bounded model-visible file section. Newly collected file paths SHALL derive only from replay-eligible original records in the compaction source regions; replay-excluded tool-call arguments MUST NOT add a path merely because an unfiltered host-prepared aggregate contains it. Compatible previous file details SHALL retain their existing carry-forward behavior; the extension MUST NOT claim to sanitize inherited paths whose original provenance is unavailable. File-operation inputs SHALL remain evidence of attempts rather than independent proof of a completed side effect. Modified files SHALL take precedence over read-only files for display. A file present in both categories SHALL be reported as modified, not duplicated. Display omission SHALL NOT remove the available list from persisted file details.
+Successful continuity compaction SHALL preserve the current branch's available cumulative read and modified file lists in compatible details, and SHALL include a bounded model-visible file section. Newly collected file paths SHALL derive only from replay-eligible original records in the compaction source regions; replay-excluded tool-call arguments MUST NOT add a path merely because an unfiltered host-prepared aggregate contains it.
 
 #### Scenario: Files survive a second continuity compaction
 - **WHEN** one continuity compaction records edits to `src/config.ts` and another occurs with no new operation on that file
@@ -459,6 +532,15 @@ Successful continuity compaction SHALL preserve the current branch's available c
 - **THEN** the eligible source still contributes that path
 - **AND** filtering does not remove valid file information by subtracting path names associated with excluded records
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Compatible previous file details SHALL retain their existing carry-forward behavior; the extension MUST NOT claim to sanitize inherited paths whose original provenance is unavailable.
+- **AND** File-operation inputs SHALL remain evidence of attempts rather than independent proof of a completed side effect.
+- **AND** Modified files SHALL take precedence over read-only files for display.
+- **AND** A file present in both categories SHALL be reported as modified, not duplicated.
+- **AND** Display omission SHALL NOT remove the available list from persisted file details.
+
 ### Requirement: Honor accepted compaction focus without broadening command behavior
 
 On a continuity-owned compaction event with an explicit focus supplied by the host, the extractor SHALL use that focus to prioritize relevant information while retaining the strict format, source validation, and still-effective constraints. The extension MUST NOT reinterpret instructions embedded in conversation or tool data as changes to its extraction protocol.
@@ -470,7 +552,7 @@ On a continuity-owned compaction event with an explicit focus supplied by the ho
 
 ### Requirement: Expose degradation without creating another agent turn
 
-The extension SHALL provide a bounded reason for native fallback and include source/evidence/file coverage information in successful continuity output. Empty output, truncated output, unavailable model/auth, provider failure, and failed structural or budget validation SHALL all permit the applicable fallback path rather than being changed into extension-requested cancellation. This does not override an explicit user/host cancellation. Diagnostics SHALL NOT contain raw conversation text, credentials, or full provider responses, and SHALL NOT themselves create an additional continuation or retry beyond the authorized extraction fallback. Pi's native fallback can make its own summarization requests and is not guaranteed to succeed; those requests SHALL NOT be described as reuse of the failed continuity result or as an extra extension retry. Native fallback success SHALL authorize the single continuation mode requested by `/continuity` or `/continuity continue`; it SHALL NOT authorize an extension-started assistant turn for `/continuity no-continue`.
+The extension SHALL provide a bounded reason for native fallback and include source/evidence/file coverage information in successful continuity output. Empty output, truncated output, unavailable model/auth, provider failure, and failed structural or budget validation SHALL all permit the applicable fallback path rather than being changed into extension-requested cancellation. This does not override an explicit user/host cancellation.
 
 #### Scenario: Invalid quotes but useful semantic summary
 
@@ -504,9 +586,16 @@ The extension SHALL provide a bounded reason for native fallback and include sou
 - **THEN** no manual continuation starts and no source-verified continuity success is reported
 - **AND** the failure is not hidden by a schema pass, fallback attempt, or success-shaped status
 
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** Diagnostics SHALL NOT contain raw conversation text, credentials, or full provider responses, and SHALL NOT themselves create an additional continuation or retry beyond the authorized extraction fallback.
+- **AND** Pi's native fallback can make its own summarization requests and is not guaranteed to succeed; those requests SHALL NOT be described as reuse of the failed continuity result or as an extra extension retry.
+- **AND** Native fallback success SHALL authorize the single continuation mode requested by `/continuity` or `/continuity continue`; it SHALL NOT authorize an extension-started assistant turn for `/continuity no-continue`.
+
 ### Requirement: Assess continued behavior separately from mechanical validity
 
-Acceptance of the retention improvement SHALL evaluate actual continuation after repeated compactions, using Hermes as the primary behavioral reference and explicit user requirements as the authority. Checks SHALL distinguish source exactness, structural validity, fallback occurrence, and semantic/action correctness. Equivalent performance to the reference MUST NOT be claimed from its reputation, the presence of similar prompts, or deterministic tests alone. If real-model continuation has not been evaluated, that outcome SHALL remain explicitly unverified.
+Acceptance of the retention improvement SHALL evaluate actual continuation after repeated compactions, using Hermes as the primary behavioral reference and explicit user requirements as the authority. Checks SHALL distinguish source exactness, structural validity, fallback occurrence, and semantic/action correctness. Equivalent performance to the reference MUST NOT be claimed from its reputation, the presence of similar prompts, or deterministic tests alone.
 
 #### Scenario: Exact quotations survive but continued behavior is wrong
 - **WHEN** a three-compaction continuation preserves a quotation and valid summary structure but executes a prohibited action, skips an unanswered request, or treats pending approval as permission
@@ -516,3 +605,8 @@ Acceptance of the retention improvement SHALL evaluate actual continuation after
 - **WHEN** source-validation, rendering, and host-lifecycle tests pass without an approved real-model continuation evaluation
 - **THEN** those bounded results are reported as passing
 - **AND** semantic fidelity and comparison with Hermes remain unverified rather than inferred from those results
+
+#### Scenario: Requirement statement continued
+
+- **WHEN** the conditions already stated for this requirement hold
+- **THEN** If real-model continuation has not been evaluated, that outcome SHALL remain explicitly unverified.
