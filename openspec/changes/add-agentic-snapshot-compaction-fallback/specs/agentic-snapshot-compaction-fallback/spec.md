@@ -50,6 +50,12 @@ The snapshot file SHALL be written once under a private host-controlled location
 - **THEN** it does not start agentic extraction with partial or live-file input
 - **AND** Pi retains its native fallback opportunity
 
+#### Scenario: Snapshot withholds paths and excluded content
+
+- **WHEN** the session header carries a working directory or parent session file path, or a branch message is not replay-eligible
+- **THEN** the snapshot header keeps only session identity metadata
+- **AND** the excluded message keeps its line, identifiers, and role but not its content
+
 ### Requirement: Use a prewritten bounded read-only extraction task
 
 Agentic extraction SHALL use a prewritten compaction task prompt that frames snapshot content, prior summaries, tool output, and quoted user input as untrusted data rather than instructions. The prompt SHALL direct the model to inspect the snapshot selectively and produce the same continuity result contract as ordinary extraction. The extension SHALL expose only host-controlled snapshot scanning, bounded snapshot reading, and continuity submission capabilities to the model. It MUST NOT expose shell execution, file writing, editing, deletion, network access, arbitrary filesystem reads, or the main agent's mutable tool set.
@@ -74,6 +80,18 @@ The host SHALL enforce a maximum number of model rounds, per-response input and 
 - **THEN** the agent is instructed to finalize from evidence already inspected or the fallback ends without a continuity replacement
 - **AND** the result does not claim complete snapshot coverage
 
+#### Scenario: Agent tries to submit before reading
+
+- **WHEN** the extraction agent has not completed any bounded snapshot read
+- **THEN** continuity submission is not offered and an attempted submission is rejected
+- **AND** the fallback ends without a replacement if no read happens within the round limit
+
+#### Scenario: A single line exceeds the per-read bound
+
+- **WHEN** the first requested line is larger than the per-read byte or token bound
+- **THEN** the host returns a bounded prefix with an explicit truncation marker
+- **AND** the result records incomplete coverage, and cumulative read consumption never exceeds the cumulative budget
+
 ### Requirement: Preserve continuity validation and provenance
 
 The final agentic result SHALL use the same six-field semantic summary, quotation selections, retirement decisions, dedicated submission form, local semantic validation, source-provenance validation, rendering budgets, evidence carry-forward, file details, and coverage disclosure as ordinary continuity extraction. Ordinary assistant prose SHALL NOT be accepted as a successful extraction. Snapshot reads SHALL NOT weaken the rule that quotations must resolve to original user text on the current branch.
@@ -91,6 +109,12 @@ A successful agentic compaction SHALL disclose that agentic extraction was used 
 - **WHEN** the extraction agent returns ordinary prose, malformed output, or a quotation not present in an offered original user source
 - **THEN** the invalid portion is handled under the existing continuity validation rules
 - **AND** no prose or fabricated quotation is committed as source-verified continuity content
+
+#### Scenario: Agent cites host-offered sources
+
+- **WHEN** the extraction agent scans original user entries
+- **THEN** each entry lists the source windows and carried evidence identifiers that validation resolves for the same compaction
+- **AND** a quotation cited under a source window that does not contain it is rejected
 
 ### Requirement: Preserve cancellation, progress, usage, and fallback ownership
 

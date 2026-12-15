@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,6 +120,15 @@ function fakeToolStream(arguments_: Record<string, unknown>, name = "submit_cont
 
 function successfulStream(model: unknown = summary) {
 	return fakeToolStream({ summary: model, quotes: [], retire: [] });
+}
+
+/** Agentic rounds that do not offer submission yet read the first snapshot entry line. */
+function readingFirst(stream: (...args: any[]) => any) {
+	return vi.fn((model: unknown, request: any, options: unknown) => {
+		const names = (request.tools ?? []).map((tool: { name: string }) => tool.name);
+		if (names.includes("read_snapshot") && !names.includes("submit_continuity")) return toolEvents({ startLine: 2, lineCount: 1 }, "read_snapshot");
+		return stream(model, request, options);
+	});
 }
 
 function createFakeExtension(stream = successfulStream()) {
@@ -473,7 +482,7 @@ describe("latest-step synthesis integration", () => {
 	it.each([false, true])("never slices later corrections to fit input (overflow=%s)", async (overflow) => {
 		const correction = "lead ".repeat(1500) + "MIDDLE STOP: only explain." + " tail".repeat(1500);
 		const event = latestStepEvent("short original", correction);
-		const stream = successfulStream(); const ctx = context();
+		const stream = readingFirst(successfulStream()); const ctx = context();
 		if (overflow) { ctx.model.contextWindow = 8500; ctx.model.maxTokens = 512; }
 		const result: any = await before(createFakeExtension(stream))?.(event, ctx);
 		if (overflow) {
@@ -1605,7 +1614,7 @@ describe("agentic snapshot fallback", () => {
 			expect(agentCalls.map((call) => (call[2] as any).sessionId)).toHaveLength(new Set(agentCalls.map((call) => (call[2] as any).sessionId)).size);
 			expect(agentCalls.every((call) => (call[2] as any).cacheRetention === "none")).toBe(true);
 			expect(ctx.ui.setWidget.mock.calls.map((call: any[]) => call[1]?.[0]).some((line: string | undefined) => line?.includes("reading snapshot"))).toBe(true);
-			expect(existsSync(join(dir, "continuity-snapshots"))).toBe(false);
+			expect(readdirSync(join(dir, "continuity-snapshots"))).toEqual([]);
 		} finally {
 			if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = previous;
@@ -1621,7 +1630,7 @@ describe("agentic snapshot fallback", () => {
 				return events;
 			})
 			.mockImplementationOnce(() => toolEvents({ summary, quotes: [], retire: [] }));
-		const recovered: any = await before(createFakeExtension(overflow))?.(compactEvent("threshold"), context());
+		const recovered: any = await before(createFakeExtension(readingFirst(overflow)))?.(compactEvent("threshold"), context());
 		expect(recovered.compaction.summary).toContain("Agentic snapshot extraction was used.");
 		const generic = vi.fn().mockImplementation(() => {
 			const events = createAssistantMessageEventStream();
@@ -1658,5 +1667,187 @@ describe("agentic snapshot fallback", () => {
 		expect(await before(createFakeExtension(stream))?.(compactEvent("threshold"), ctx)).toBeUndefined();
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("incomplete-output"), "warning");
 		expect(stream).toHaveBeenCalledTimes(2);
+	});
+});
+
+
+describe("agentic snapshot review guarantees", () => {
+	function toolCallEvents(calls: Array<{ name: string; arguments: Record<string, unknown> }>) {
+		const events = createAssistantMessageEventStream();
+		const content = calls.map((call, index) => ({ type: "toolCall", id: `tool-${index}`, name: call.name, arguments: call.arguments }));
+		events.end({ role: "assistant", content, stopReason: "toolUse", usage, api: "openai-completions", provider: "test", model: "test-model", timestamp: Date.now() } as never);
+		return events;
+	}
+	function toolNames(request: any): string[] { return (request.tools ?? []).map((tool: { name: string }) => tool.name); }
+	function toolResults(request: any): string[] {
+		return (request.messages ?? []).filter((message: any) => message.role === "toolResult").map((message: any) => message.content[0].text);
+	}
+	async function withAgentDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
+		const previous = process.env.PI_CODING_AGENT_DIR;
+		const dir = mkdtempSync(join(tmpdir(), "continuity-review-"));
+		process.env.PI_CODING_AGENT_DIR = dir;
+		try { return await run(dir); } finally {
+			if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+	function userEntry(id: string, parentId: string | null, text: string) {
+		return { id, parentId, timestamp: new Date(0).toISOString(), type: "message", message: { role: "user", content: text, timestamp: 0 } };
+	}
+	function twoUserEvent() {
+		const event: any = compactEvent("threshold");
+		event.branchEntries.push(userEntry("entry-2", "entry-1", "Use port 8081 only."));
+		return event;
+	}
+	function scanRows(request: any): any[] {
+		return toolResults(request).flatMap((text) => { try { const rows = JSON.parse(text); return Array.isArray(rows) ? rows : []; } catch { return []; } });
+	}
+
+	it("freezes header identity only and withholds replay-ineligible content", async () => {
+		await withAgentDir(async () => {
+			const event: any = compactEvent("threshold");
+			event.branchEntries.push({ id: "failed-1", parentId: "entry-1", timestamp: new Date(0).toISOString(), type: "message",
+				message: { ...fileMessage(), content: [{ type: "text", text: "EXCLUDED_SECRET_PARTIAL" }], stopReason: "error", errorMessage: "boom" } });
+			let step = 0;
+			const stream = vi.fn().mockImplementation(() => {
+				step += 1;
+				if (step === 1) return streamEvents("partial", "length");
+				if (step === 2) return toolEvents({ startLine: 1, lineCount: 8 }, "read_snapshot");
+				return toolEvents({ summary, quotes: [], retire: [] });
+			});
+			const ctx: any = context();
+			ctx.sessionManager = { getSessionFile: () => "/live/active.jsonl", getHeader: () => ({ type: "session", version: 3, id: "session-1", timestamp: "t", cwd: "/home/private/project", parentSession: "/home/private/sessions/parent.jsonl" }) };
+			const result: any = await before(createFakeExtension(stream))?.(event, ctx);
+			expect(result.compaction.summary).toContain("Agentic snapshot extraction was used.");
+			const read = toolResults(stream.mock.calls[2]![1]).join("\n");
+			expect(read).toContain('"id":"session-1"');
+			expect(read).toContain('"excluded":true');
+			for (const hidden of ["/home/private", "/live/active.jsonl", "EXCLUDED_SECRET_PARTIAL", "boom"]) expect(JSON.stringify(stream.mock.calls.slice(1))).not.toContain(hidden);
+		});
+	});
+
+	it("offers the same source IDs that evidence validation resolves", async () => {
+		await withAgentDir(async () => {
+			let step = 0;
+			let ids: Record<string, string> = {};
+			const stream = vi.fn().mockImplementation((_model: unknown, request: any) => {
+				step += 1;
+				if (step === 1) return streamEvents("partial", "length");
+				if (step === 2) return toolEvents({ startLine: 1, limit: 5 }, "scan_snapshot");
+				if (step === 3) {
+					ids = Object.fromEntries(scanRows(request).filter((row) => row.sources).map((row) => [row.id, row.sources[0].sourceId]));
+					return toolEvents({ startLine: 3, lineCount: 1 }, "read_snapshot");
+				}
+				return toolEvents({ summary, retire: [], quotes: [
+					{ sourceId: ids["entry-2"], quote: "Use port 8081 only.", kind: "constraint" },
+					{ sourceId: ids["entry-1"], quote: "Use port 8081 only.", kind: "constraint" },
+				] });
+			});
+			const result: any = await before(createFakeExtension(stream))?.(twoUserEvent(), context());
+			expect(Object.keys(ids).sort()).toEqual(["entry-1", "entry-2"]);
+			expect(ids["entry-1"]).not.toBe(ids["entry-2"]);
+			const evidence = result.compaction.details.continuity.evidence;
+			expect(evidence).toHaveLength(1);
+			expect(evidence[0]).toMatchObject({ entryId: "entry-2", blockIndex: 0, start: 0, end: "Use port 8081 only.".length });
+			expect(result.compaction.details.continuity.coverage.selectionsRejected).toBe(1);
+		});
+	});
+
+	it("does not accept a submission before any snapshot read", async () => {
+		await withAgentDir(async (dir) => {
+			let step = 0;
+			const stream = vi.fn().mockImplementation(() => {
+				step += 1;
+				return step === 1 ? streamEvents("partial", "length") : toolEvents({ summary, quotes: [], retire: [] });
+			});
+			const result: any = await before(createFakeExtension(stream))?.(compactEvent("threshold"), context());
+			expect(result?.compaction).toBeUndefined();
+			const agentCalls = stream.mock.calls.slice(1);
+			expect(agentCalls.length).toBeGreaterThan(0);
+			expect(agentCalls.every((call) => !toolNames(call[1]).includes("submit_continuity"))).toBe(true);
+			expect(toolResults(agentCalls.at(-1)![1]).join("\n")).toContain("read at least one snapshot range");
+			expect(readdirSync(join(dir, "continuity-snapshots"))).toEqual([]);
+		});
+	});
+
+	it("bounds an over-long line and never exceeds the cumulative read budget", async () => {
+		await withAgentDir(async () => {
+			const event: any = compactEvent("threshold");
+			event.branchEntries.push(userEntry("long", "entry-1", "L".repeat(40_000)));
+			for (let index = 0; index < 8; index++) event.branchEntries.push(userEntry(`mid-${index}`, "entry-1", `${index} ` + "m".repeat(7_000)));
+			let step = 0;
+			const stream = vi.fn().mockImplementation(() => {
+				step += 1;
+				if (step === 1) return streamEvents("partial", "length");
+				if (step === 2) return toolCallEvents([3, 4, 5, 6, 7, 8, 9, 10, 11].map((line) => ({ name: "read_snapshot", arguments: { startLine: line, lineCount: 1 } })));
+				return toolEvents({ summary, quotes: [], retire: [] });
+			});
+			const ctx = context();
+			ctx.model.contextWindow = 200_000;
+			const result: any = await before(createFakeExtension(stream))?.(event, ctx);
+			const results = toolResults(stream.mock.calls[2]![1]);
+			expect(results[0]).toMatch(/\[line 3 truncated by the host read bound; 4\d{4} UTF-16 code units total\]$/);
+			expect(textTokens(results[0]!)).toBeLessThanOrEqual(2_000);
+			expect(results.some((text) => text.startsWith("Read budget exhausted") || text.startsWith("Read rejected: the remaining read budget"))).toBe(true);
+			const agentic = result.compaction.details.continuity.agentic;
+			expect(agentic.readTokens).toBeLessThanOrEqual(8_000);
+			expect(agentic.coverageIncomplete).toBe(true);
+			expect(toolNames(stream.mock.calls[2]![1])).toEqual(["submit_continuity"]);
+		});
+	});
+
+	it("removes the snapshot and starts no further round when cancelled mid-loop", async () => {
+		await withAgentDir(async (dir) => {
+			const controller = new AbortController();
+			let step = 0;
+			let snapshotsDuringLoop: string[] = [];
+			const stream = vi.fn().mockImplementation(() => {
+				step += 1;
+				if (step === 1) return streamEvents("partial", "length");
+				snapshotsDuringLoop = readdirSync(join(dir, "continuity-snapshots"));
+				controller.abort();
+				return toolEvents({ startLine: 1, lineCount: 1 }, "read_snapshot");
+			});
+			const result: any = await before(createFakeExtension(stream))?.(compactEvent("threshold", controller.signal), context());
+			expect(result?.compaction).toBeUndefined();
+			expect(snapshotsDuringLoop).toHaveLength(1);
+			expect(stream).toHaveBeenCalledTimes(2);
+			expect(readdirSync(join(dir, "continuity-snapshots"))).toEqual([]);
+		});
+	});
+
+	it("carries agentic evidence and metadata across a persisted reload", async () => {
+		await withAgentDir(async (dir) => {
+			let step = 0;
+			let sourceId = "";
+			const stream = vi.fn().mockImplementation((_model: unknown, request: any) => {
+				step += 1;
+				if (step === 1) return streamEvents("partial", "length");
+				if (step === 2) return toolEvents({ startLine: 1, limit: 5 }, "scan_snapshot");
+				if (step === 3) {
+					sourceId = scanRows(request).find((row) => row.id === "entry-2").sources[0].sourceId;
+					return toolEvents({ startLine: 3, lineCount: 1 }, "read_snapshot");
+				}
+				return toolEvents({ summary, retire: [], quotes: [{ sourceId, quote: "Use port 8081 only.", kind: "constraint" }] });
+			});
+			const first: any = await before(createFakeExtension(stream))?.(twoUserEvent(), context());
+			const reference = first.compaction.details.continuity.evidence[0];
+			const file = join(dir, "session.jsonl");
+			const event = twoUserEvent();
+			const compaction = { type: "compaction", id: "compaction-1", parentId: "entry-2", timestamp: new Date(0).toISOString(), summary: first.compaction.summary,
+				firstKeptEntryId: first.compaction.firstKeptEntryId, tokensBefore: 123, details: first.compaction.details, fromHook: true };
+			await writeFile(file, [...event.branchEntries, compaction].map((entry: unknown) => JSON.stringify(entry)).join("\n") + "\n");
+			const reloaded = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+			const persisted = reloaded.at(-1);
+			expect(persisted.details.continuity.agentic).toEqual(first.compaction.details.continuity.agentic);
+			const next: any = compactEvent("threshold");
+			next.branchEntries = [...reloaded, userEntry("entry-3", "compaction-1", "Next request.")];
+			next.preparation.firstKeptEntryId = "entry-3";
+			const second: any = await before(createFakeExtension())?.(next, context());
+			expect(second.compaction.details.continuity.coverage).toMatchObject({ basis: "carried", priorUnavailable: 0 });
+			expect(second.compaction.details.continuity.evidence.map((item: any) => item.id)).toContain(reference.id);
+			expect(second.compaction.summary).toContain("Use port 8081 only.");
+		});
 	});
 });

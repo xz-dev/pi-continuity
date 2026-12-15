@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent } from "
 import { convertToLlm, getAgentDir, serializeConversation } from "@earendil-works/pi-coding-agent";
 import { runSnapshotExtraction, type AgenticExtraction } from "./continuity-agentic.js";
 import { isReplayEligible } from "./continuity-eligibility.js";
-import { prepareEvidence, reduceSources, renderEvidence, selectEvidence, textTokens, type EvidenceContext, type EvidenceCoverage, type EvidenceReference } from "./continuity-evidence.js";
+import { evidenceAnchors, prepareEvidence, reduceSources, renderEvidence, selectEvidence, textTokens, type EvidenceContext, type EvidenceCoverage, type EvidenceReference } from "./continuity-evidence.js";
 import { createProgress, type ContinuityProgress } from "./continuity-progress.js";
 import { createSessionSnapshot } from "./continuity-snapshot.js";
 import { renderLatestStep, selectLatestStep, STEP_CONTENT_TOKENS } from "./continuity-step.js";
@@ -423,6 +423,9 @@ async function recoverCapacity(event: SessionBeforeCompactEvent, ctx: ExtensionC
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model).catch(() => undefined);
 	if (event.signal.aborted) return "cancelled";
 	if (!auth?.ok) return undefined;
+	// Prepare the evidence context first: the agent cites the same source IDs validation resolves.
+	const evidence = prepareEvidence(event);
+	if (!evidence) return unavailable(ctx, "invalid-boundary");
 	const snapshot = createSessionSnapshot(ctx.sessionManager?.getHeader?.() ?? null, event.branchEntries, join(getAgentDir(), "continuity-snapshots"));
 	if (!snapshot) return undefined;
 	try {
@@ -430,11 +433,9 @@ async function recoverCapacity(event: SessionBeforeCompactEvent, ctx: ExtensionC
 		const maxTokens = Math.min(positiveInteger(ctx.model.maxTokens) ? ctx.model.maxTokens : 1024, positiveInteger(reserve) ? reserve : 1024, 4096);
 		const agent = await runSnapshotExtraction({
 			streamModel, model: ctx.model, auth, signal: event.signal, lines: snapshot.lines, entries: snapshot.entries, digest: snapshot.digest,
-			tool: continuityTool, contextWindow: ctx.model.contextWindow, maxTokens, progress,
+			tool: continuityTool, anchors: evidenceAnchors(evidence), contextWindow: ctx.model.contextWindow, maxTokens, progress,
 		});
 		if (agent === "cancelled" || !agent) return agent;
-		const evidence = prepareEvidence(event);
-		if (!evidence) return unavailable(ctx, "invalid-boundary");
 		const contextWindow = ctx.model.contextWindow;
 		const renderLimit = Math.min(contextWindow, positiveInteger(reserve) ? reserve : contextWindow);
 		const generationAllowance = Math.min(renderLimit, positiveInteger(ctx.model.maxTokens) ? ctx.model.maxTokens : renderLimit);

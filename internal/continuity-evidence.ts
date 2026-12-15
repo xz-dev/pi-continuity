@@ -186,6 +186,24 @@ export function prepareEvidence(event: SessionBeforeCompactEvent, budget = 6144)
 	return { sources, carried, coverage, blocks };
 }
 
+/** Group offered source windows and carried evidence by entry, using the IDs validation accepts. */
+export function evidenceAnchors(context: EvidenceContext) {
+	const anchors = new Map<string, {
+		sources: Array<{ sourceId: string; blockIndex: number; start: number; end: number }>;
+		evidence: Array<{ evidenceId: string; blockIndex: number; start: number; end: number; kind: string }>;
+	}>();
+	const at = (entryId: string) => {
+		let anchor = anchors.get(entryId);
+		if (!anchor) anchors.set(entryId, anchor = { sources: [], evidence: [] });
+		return anchor;
+	};
+	for (const { sourceId, entryId, blockIndex, start, end } of context.sources) at(entryId).sources.push({ sourceId, blockIndex, start, end });
+	for (const { reference } of context.carried) {
+		at(reference.entryId).evidence.push({ evidenceId: reference.id, blockIndex: reference.blockIndex, start: reference.start, end: reference.end, kind: reference.kind });
+	}
+	return anchors;
+}
+
 export function reduceSources(context: EvidenceContext): boolean {
 	const removed = context.sources.pop();
 	if (!removed) return false;
