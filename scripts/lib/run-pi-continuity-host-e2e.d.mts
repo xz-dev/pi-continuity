@@ -7,4 +7,9 @@ export interface PrepareHostOptions {
 
 export function prepareHost(options: PrepareHostOptions): Promise<string>;
 
+/** When the host starts threshold compaction for a run that ends above the threshold. */
+export type ThresholdScheduling = "after-run" | "next-request";
+
+export function hostThresholdScheduling(hostRoot: string): Promise<ThresholdScheduling>;
+
 export function runPiContinuityHostE2E(options: { source: string; label: string }): Promise<string>;

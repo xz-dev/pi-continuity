@@ -248,7 +248,7 @@ function createNotifier(notifications, widgetEvents, phaseRef) {
 	);
 }
 
-async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha }) {
+async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha, thresholdScheduling }) {
 	const ai = await import(pathToFileURL(join(hostRoot, "packages/ai/dist/compat.js")));
 	const codingAgent = await import(pathToFileURL(join(hostRoot, "packages/coding-agent/dist/index.js")));
 	const { fauxAssistantMessage, registerFauxProvider } = ai;
@@ -482,7 +482,8 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 						assert(text.includes(JSON.stringify(continueFixturePath)), "continue-success: assistant request must receive the fresh synthetic file path");
 					}
 				} else {
-					assert(compact && !continuation, `${phase}: explicit user request must follow a committed compaction without a hidden continuation`);
+					// Earlier explicit-continue rounds may leave older continuations before this compaction.
+					assert(compact && (!continuation || branch.indexOf(continuation) < branch.indexOf(compact)), `${phase}: explicit user request must follow a committed compaction without a hidden continuation`);
 					assert(!text.includes("Continue the work represented by the just-committed continuity summary."), "explicit user request must not receive the removed continuation instruction");
 				}
 				assert(text.includes(compact.summary), `${phase}: later authorized request receives the full persisted summary`);
@@ -841,14 +842,29 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 			start(name);
 			await session.prompt(`Exercise host-owned ${name} recovery.`);
 			await settle();
-			assert.equal(calls("plugin"), 1, `${name}: Pi must schedule exactly one compaction`);
-			assert.equal(calls("recap"), 0, `${name}: short latest step needs no auxiliary request`);
+			let compactedIn = name;
+			if (name === "threshold" && thresholdScheduling === "next-request") {
+				// Documented host contract: a run that ends above the threshold does not compact on its own.
+				assert.equal(calls("plugin"), 0, "threshold: a next-request host must not compact after the run ends");
+				assert.equal(calls("native"), 0);
+				assert.equal(calls("assistant"), 1);
+				assert.equal(branchCompaction().id, previous, "threshold: a next-request host must defer compaction until the next request");
+				assert.equal(widgetCalls(name).length, 0, "threshold: no extraction progress before the deferred request");
+				// The lowered window stays selected, so the next request must compact first. The faux
+				// assistant callback then requires the committed, persisted summary to precede that request.
+				compactedIn = "threshold-next-request";
+				start(compactedIn);
+				await session.prompt("Continue after the deferred threshold check.");
+				await settle();
+			}
+			assert.equal(calls("plugin"), 1, `${compactedIn}: Pi must schedule exactly one compaction`);
+			assert.equal(calls("recap"), 0, `${compactedIn}: short latest step needs no auxiliary request`);
 			assert.equal(calls("native"), 0);
 			assert.equal(calls("assistant"), name === "threshold" ? 1 : 2);
 			assert.equal(continuationCount(), before, "automatic paths must not add a plugin continuation");
 			assert.notEqual(branchCompaction().id, previous);
 			assert.equal(branchCompaction().fromHook, true);
-			assertWidgetLifecycle(name);
+			assertWidgetLifecycle(compactedIn);
 		}
 		console.log(`[${label}] provider-boundary receipt ${JSON.stringify({ hostVersion, sha, boundary: "faux response factory after SDK normalization; not HTTP wire", phases: new Set(requests.map((request) => request.phase)).size, toolExecutions, preparations, requests })}`);
 		console.log(`[${label}] PASS at ${sha} (${hostVersion}): packed discovery; native eligibility parity and approved empty-message differences; excluded partials absent from original/AI/excerpt recaps; raw-step reselection across compactions, true 1000/2000 tool tail, no replay, unchanged host cut points; default and explicit compact-and-continue lifecycles plus compact-only no-continue; explicit user-request context; three rounds and JSONL reload; correction; branch isolation; native gap/fallback success and failure; cancellation/duplicate; threshold/overflow; auth/usage. Faux only; behavioral fidelity unverified.`);
@@ -857,6 +873,16 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 		session?.dispose();
 		faux.unregister();
 	}
+}
+
+// patch/defer-threshold-compaction in xz-dev/pi documents this sentence: a run that ends above
+// the threshold waits for the next request. Hosts without it compact after the run that crossed it.
+const deferredThresholdSentence = "A run that ends above the threshold does not compact on its own";
+
+/** @internal Read the threshold timing the checked-out host revision documents for itself. */
+export async function hostThresholdScheduling(hostRoot) {
+	const docs = await readFile(join(hostRoot, "packages/coding-agent/docs/compaction.md"), "utf8");
+	return docs.replace(/\s+/g, " ").includes(deferredThresholdSentence) ? "next-request" : "after-run";
 }
 
 export async function runPiContinuityHostE2E({ source, label }) {
@@ -880,7 +906,9 @@ export async function runPiContinuityHostE2E({ source, label }) {
 		const hostRoot = await prepareHost({ source, label, sha, cacheRoot });
 		const pluginRoot = await packContinuity(workRoot);
 		await linkHostPeers(pluginRoot, hostRoot);
-		await exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha });
+		const thresholdScheduling = await hostThresholdScheduling(hostRoot);
+		console.log(`[${label}] documented threshold scheduling: ${thresholdScheduling}`);
+		await exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha, thresholdScheduling });
 		console.log(`[${label}] total duration ${((performance.now() - startedAt) / 1000).toFixed(1)}s`);
 		return sha;
 	} finally {
