@@ -31,13 +31,16 @@ pi update --extensions
 ```text
 /continuity
 /continuity continue
+/continuity no-continue
 ```
 
-`/continuity` remains compact-only. Pi's manual compaction flow aborts and settles active work, as its built-in `/compact` does. After a successful continuity or native-fallback commit, the session waits for the user's next input; retained `Open` or `Next` state does not authorize an assistant turn.
+`/continuity` and `/continuity continue` compact and resume. Pi's manual compaction flow aborts and settles active work, as its built-in `/compact` does. After a successful continuity or native-fallback commit, the extension appends one hidden continuation message and starts one assistant turn from the committed context. This starts a turn; it does not override retained constraints or grant approval for actions that still require confirmation.
 
-`/continuity continue` explicitly opts into the earlier compact-and-resume workflow. After the continuity summary or a native fallback commits, the extension appends one hidden continuation message and starts one assistant turn from the committed context. This starts a turn; it does not override retained constraints or grant approval for actions that still require confirmation.
+`/continuity no-continue` is the compact-only opt-out. After a successful continuity or native-fallback commit, the session waits for the user's next input; retained `Open` or `Next` state does not authorize an assistant turn.
 
-No other arguments are supported; invalid input reports `Usage: /continuity [continue]` without starting compaction. Pending duplicate commands do not create another compaction, stale callbacks cannot complete a later request, and repeated completion notifications start at most one turn. A failed or cancelled compaction never starts an assistant turn. Native fallback is not source-verified even when the explicit mode continues afterward.
+No other arguments are supported; invalid input reports `Usage: /continuity [continue|no-continue]` without starting compaction. Pending duplicate commands do not create another compaction, stale callbacks cannot complete a later request, and repeated completion notifications start at most one turn. A failed or cancelled compaction never starts an assistant turn. Native fallback is not source-verified even when the continuation modes resume afterward.
+
+If ordinary extraction cannot fit the model input, the provider reports context overflow, or output stops at the length limit, the extension first tries a bounded read-only fallback. It freezes the current branch into a private snapshot, lets the model scan and read bounded ranges, and accepts only the same continuity submission. The live session path is not given to that model. Cancellation, authentication failure, a missing model, and deterministic schema or render failures do not take this path. If the fallback cannot submit a valid result, Pi's native compaction remains the final attempt. Snapshot bounds and a successful fallback do not prove that the model inspected every relevant entry.
 
 ### Pi-scheduled automatic compaction
 
@@ -46,7 +49,7 @@ Threshold and overflow events use the same extraction:
 - **Threshold:** Pi decides when to compact and whether queued work continues.
 - **Overflow:** Pi owns compact-and-retry behavior.
 
-The extension does not set thresholds or own automatic retries and queues. Ordinary `/compact` stays native. Only explicit `/continuity continue` schedules an extension-started turn; there are no checkpoint, locking, approval or artifact-state commands.
+The extension does not set thresholds or own automatic retries and queues. Ordinary `/compact` stays native. Only `/continuity` and `/continuity continue` schedule an extension-started turn; there are no checkpoint, locking, approval or artifact-state commands.
 
 ## Progress display
 
@@ -172,7 +175,7 @@ Mechanically verified host revisions:
 | `earendil-works/pi` | 0.85.1 | `b2602be77cb7b0de45dd616407fd210daa48aa75` |
 | `xz-dev/pi` | 0.85.1 | `e88a9b4b9a26d73042defa261ab486d7c4e15093` |
 
-The scenarios cover default compact-only and explicit compact-and-continue manual behavior, explicit user-request context after default commits, commit-before-continuation ordering, three compactions and fresh-extension JSONL reload, exact evidence and files in later model context, corrections, sibling isolation, native-gap reconstruction, mode-specific native fallback success/failure, cancellation, duplicate commands, auth/usage, and automatic ownership. Additional scenarios check original/AI-summary/excerpt recap persistence and reload, reselection of the same raw step across earlier compactions, exact 1000/2000 estimated-token head/tail content, unchanged host cut points, and absence of tool replay. Each host run prints a host-specific faux request receipt with phase, request kind, tools and output allowance; at the **faux response factory after SDK normalization**, main synthesis has no explicit `maxTokens`, auxiliary requests have a bounded allowance and no `submit_continuity`, and native requests retain their host-defined allowance. This is not an HTTP-wire measurement or a statement about every provider. The threshold fixture changes the model window after the host's pre-prompt check to exercise scheduling; it is not a live capacity benchmark.
+The scenarios cover default and explicit compact-and-continue manual behavior, compact-only `/continuity no-continue`, explicit user-request context after compact-only commits, commit-before-continuation ordering, three compactions and fresh-extension JSONL reload, exact evidence and files in later model context, corrections, sibling isolation, native-gap reconstruction, mode-specific native fallback success/failure, cancellation, duplicate commands, auth/usage, and automatic ownership. Additional scenarios check original/AI-summary/excerpt recap persistence and reload, reselection of the same raw step across earlier compactions, exact 1000/2000 estimated-token head/tail content, unchanged host cut points, and absence of tool replay. Each host run prints a host-specific faux request receipt with phase, request kind, tools and output allowance; at the **faux response factory after SDK normalization**, main synthesis has no explicit `maxTokens`, auxiliary requests have a bounded allowance and no `submit_continuity`, and native requests retain their host-defined allowance. This is not an HTTP-wire measurement or a statement about every provider. The threshold fixture changes the model window after the host's pre-prompt check to exercise scheduling; it is not a live capacity benchmark.
 
 The [synthetic corpus](tests/fixtures/README.md) defines thirteen histories, expected source/state annotations and next-action outcomes after at least three compactions and reload. Four latest-step examples cover newly failed tests, an unanswered user decision, already completed work, and a later stop instruction. Deterministic tests validate fixture structure and mocked prompt/render delivery, not model choices. **Real-model semantic fidelity and the baseline/candidate/Hermes behavioral comparison have not been verified.** They require separately approved model access, data and cost. Wrong continuation behavior fails that evaluation even when source copying, tool-schema validation and persistence pass.
 

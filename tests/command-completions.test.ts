@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { createContinuityExtension } from "../internal/continuity-core.js";
 
-it("completes /continuity continue without compacting or starting a model request", async () => {
+it("completes /continuity continue and no-continue without compacting or starting a model request", async () => {
 	type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
 	let command: Command | undefined;
 	const stream = vi.fn();
@@ -17,10 +17,18 @@ it("completes /continuity continue without compacting or starting a model reques
 	} as unknown as ExtensionAPI);
 	const complete = command?.getArgumentCompletions;
 	expect(complete).toBeTypeOf("function");
-	for (const prefix of ["", "c", "cont", "continue", "  con", "\t"]) {
-		expect(await complete!(prefix)).toEqual([{ value: "continue", label: "continue" }]);
+	const continueOption = { value: "continue", label: "continue" };
+	const noContinueOption = { value: "no-continue", label: "no-continue" };
+	for (const prefix of ["", "\t", "  "]) {
+		expect(await complete!(prefix)).toEqual([continueOption, noContinueOption]);
 	}
-	for (const prefix of ["unknown", "continue ", "continue later", "continue\tmore"]) {
+	for (const prefix of ["c", "cont", "continue", "  con"]) {
+		expect(await complete!(prefix)).toEqual([continueOption]);
+	}
+	for (const prefix of ["n", "no", "no-c", "no-continue", "  no-con"]) {
+		expect(await complete!(prefix)).toEqual([noContinueOption]);
+	}
+	for (const prefix of ["unknown", "continue ", "continue later", "continue\tmore", "no-continue ", "no-continue extra"]) {
 		expect(await complete!(prefix)).toBeNull();
 	}
 	expect(stream).not.toHaveBeenCalled();

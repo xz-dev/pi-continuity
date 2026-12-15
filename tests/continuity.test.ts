@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { convertToLlm, SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createContinuityExtension, parseSummary, renderSummary, type ContinuitySummary } from "../internal/continuity-core.js";
+import { createSessionSnapshot } from "../internal/continuity-snapshot.js";
 import { prepareEvidence, renderEvidence, selectEvidence, textTokens } from "../internal/continuity-evidence.js";
 import { renderLatestStep, selectLatestStep, STEP_CONTENT_TOKENS } from "../internal/continuity-step.js";
 
@@ -475,8 +477,10 @@ describe("latest-step synthesis integration", () => {
 		if (overflow) { ctx.model.contextWindow = 8500; ctx.model.maxTokens = 512; }
 		const result: any = await before(createFakeExtension(stream))?.(event, ctx);
 		if (overflow) {
-			expect(result).toBeUndefined(); expect(stream).not.toHaveBeenCalled();
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("input-budget"), "warning");
+			expect(result.compaction.summary).toContain("Agentic snapshot extraction was used.");
+			expect((stream.mock.calls[0]![1] as any).tools.some((tool: { name: string }) => tool.name === "scan_snapshot")).toBe(true);
+			expect(JSON.stringify(stream.mock.calls)).not.toContain("... [middle omitted] ...");
+			expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("input-budget"), "warning");
 			// Same capacities fit without the correction: rejection is not caused by headroom alone.
 			const control: any = await before(createFakeExtension(stream))?.(latestStepEvent("short original", "short correction"), ctx);
 			expect(control.compaction).toBeDefined();
@@ -707,11 +711,12 @@ describe("host-derived extraction budgets", () => {
 		expect(stream).toHaveBeenCalledTimes(3);
 	});
 
-	it("does not retry a length-limited response", async () => {
+	it("does not retry a length-limited response as the same ordinary request", async () => {
 		const stream = fakeStream("", "length");
 		const fake = createFakeExtension(stream);
 		expect(await before(fake)?.(compactEvent("threshold"), context())).toBeUndefined();
-		expect(stream).toHaveBeenCalledOnce();
+		expect(stream.mock.calls.filter((call) => !(call[1] as any).tools?.some((tool: any) => tool.name === "scan_snapshot"))).toHaveLength(1);
+		expect((stream.mock.calls[1]![1] as any).tools.some((tool: any) => tool.name === "scan_snapshot")).toBe(true);
 	});
 });
 
@@ -784,10 +789,10 @@ describe("extraction prompt and failure contract", () => {
 		expect(fake.sendMessage).not.toHaveBeenCalled();
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining(reason), "warning");
 		expect(JSON.stringify(ctx.ui.notify.mock.calls)).not.toContain("confidential");
-		expect(stream.mock.calls.length).toBeLessThanOrEqual(1);
+		expect(stream.mock.calls.length).toBeLessThanOrEqual(reason === "incomplete-output" ? 2 : 1);
 		compactCallbacks(ctx)?.onComplete?.();
 		compactCallbacks(ctx)?.onComplete?.();
-		expect(fake.sendMessage).not.toHaveBeenCalled();
+		expect(fake.sendMessage).toHaveBeenCalledOnce();
 	});
 
 	it("uses a single bounded headless diagnostic, never provider text or chat", async () => {
@@ -805,7 +810,7 @@ describe("extraction prompt and failure contract", () => {
 });
 
 describe("manual /continuity", () => {
-	it("compacts immediately without starting a continuation turn", async () => {
+	it("continues exactly once after bare /continuity commits", async () => {
 		const fake = createFakeExtension();
 		const ctx = context();
 		await requestContinuity(fake, ctx);
@@ -815,10 +820,28 @@ describe("manual /continuity", () => {
 		expect(result).toEqual({ compaction: expect.objectContaining({ summary: expect.stringContaining(renderSummary(summary)), details: expect.objectContaining({ readFiles: ["read-only.ts"], modifiedFiles: ["edited.ts", "shared.ts", "written.ts"] }) }) });
 		expect(fake.sendMessage).not.toHaveBeenCalled();
 		compactCallbacks(ctx)?.onComplete?.();
-		expect(fake.sendMessage).not.toHaveBeenCalled();
+		expect(fake.sendMessage).toHaveBeenCalledOnce();
+		expect(fake.sendMessage).toHaveBeenCalledWith({
+			customType: "pi-continuity/continue",
+			content: "Continue the work represented by the just-committed continuity summary.",
+			display: false,
+		}, { triggerTurn: true });
+		compactCallbacks(ctx)?.onComplete?.();
+		expect(fake.sendMessage).toHaveBeenCalledOnce();
 
 		await requestContinuity(fake, ctx);
 		expect(ctx.compact).toHaveBeenCalledTimes(2);
+	});
+
+	it("compacts without continuing when no-continue is explicit", async () => {
+		const fake = createFakeExtension();
+		const ctx = context();
+		await requestContinuity(fake, ctx, "no-continue");
+		expect(ctx.compact).toHaveBeenCalledOnce();
+		expect(await before(fake)?.(compactEvent(), ctx)).toEqual({ compaction: expect.any(Object) });
+		compactCallbacks(ctx)?.onComplete?.();
+		compactCallbacks(ctx)?.onComplete?.();
+		expect(fake.sendMessage).not.toHaveBeenCalled();
 	});
 
 	it("continues exactly once after /continuity continue commits", async () => {
@@ -845,7 +868,7 @@ describe("manual /continuity", () => {
 		const ctx = context();
 		const notify = vi.fn();
 		await fake.getCommand()?.handler("later", { ...ctx, ui: { notify } });
-		expect(notify).toHaveBeenCalledWith("Usage: /continuity [continue]", "warning");
+		expect(notify).toHaveBeenCalledWith("Usage: /continuity [continue|no-continue]", "warning");
 		expect(ctx.compact).not.toHaveBeenCalled();
 		expect(fake.sendMessage).not.toHaveBeenCalled();
 	});
@@ -914,8 +937,9 @@ describe("manual /continuity", () => {
 	});
 
 	it.each([
-		{ mode: "default", args: "", continuations: 0 },
+		{ mode: "default", args: "", continuations: 1 },
 		{ mode: "explicit", args: "continue", continuations: 1 },
+		{ mode: "compact-only", args: "no-continue", continuations: 0 },
 	])("fails open to native manual compaction for $mode mode", async ({ args, continuations }) => {
 		const fake = createFakeExtension(successfulStream({ ...summary, extra: true }));
 		const ctx = context();
@@ -1533,5 +1557,106 @@ describe("public surface", () => {
 		const notify = vi.fn();
 		await fake.getCommand()?.handler("status", { ...context(), ui: { notify } });
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Usage: /continuity"), "warning");
+	});
+});
+
+describe("agentic snapshot fallback", () => {
+	it("freezes one immutable private branch snapshot", () => {
+		const dir = mkdtempSync(join(tmpdir(), "continuity-snapshot-"));
+		const entry = { id: "e", type: "message", message: { role: "user", content: "frozen" } };
+		try {
+			const snapshot = createSessionSnapshot(null, [entry], dir);
+			expect(snapshot).toBeDefined();
+			entry.message.content = "changed";
+			const text = readFileSync(snapshot!.path, "utf8");
+			expect(text).toContain("frozen");
+			expect(text).not.toContain("changed");
+			expect(text).toContain('"snapshot":true');
+			expect(statSync(snapshot!.path).mode & 0o077).toBe(0);
+			expect(JSON.parse(text.trim().split("\n")[1]!)).toMatchObject({ id: "e" });
+			snapshot!.remove();
+			expect(existsSync(snapshot!.path)).toBe(false);
+		} finally { rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("reads the snapshot after length failure and submits the normal contract", async () => {
+		const live = "/live/session.jsonl";
+		let step = 0;
+		const stream = vi.fn().mockImplementation(() => {
+			step += 1;
+			if (step === 1) return streamEvents("partial", "length");
+			if (step === 2) return toolEvents({ startLine: 1, limit: 5 }, "scan_snapshot");
+			if (step === 3) return toolEvents({ startLine: 2, lineCount: 1 }, "read_snapshot");
+			return toolEvents({ summary, quotes: [], retire: [] });
+		});
+		const ctx: any = context();
+		ctx.sessionManager = { getSessionFile: () => live, getHeader: () => null };
+		const previous = process.env.PI_CODING_AGENT_DIR;
+		const dir = mkdtempSync(join(tmpdir(), "continuity-agent-"));
+		process.env.PI_CODING_AGENT_DIR = dir;
+		try {
+			const result: any = await before(createFakeExtension(stream))?.(compactEvent("threshold"), ctx);
+			expect(result.compaction.summary).toContain("Agentic snapshot extraction was used.");
+			expect(result.compaction.details.continuity.agentic).toEqual(expect.objectContaining({ entries: 1, rounds: 3, coverageIncomplete: false }));
+			const agentCalls = stream.mock.calls.slice(1);
+			const blob = JSON.stringify(agentCalls);
+			expect(blob).not.toContain(live);
+			expect(blob).toContain("Keep the existing task constraints.");
+			expect(agentCalls.map((call) => (call[2] as any).sessionId)).toHaveLength(new Set(agentCalls.map((call) => (call[2] as any).sessionId)).size);
+			expect(agentCalls.every((call) => (call[2] as any).cacheRetention === "none")).toBe(true);
+			expect(ctx.ui.setWidget.mock.calls.map((call: any[]) => call[1]?.[0]).some((line: string | undefined) => line?.includes("reading snapshot"))).toBe(true);
+			expect(existsSync(join(dir, "continuity-snapshots"))).toBe(false);
+		} finally {
+			if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("uses the fallback for provider context overflow but not a generic model error", async () => {
+		const overflow = vi.fn()
+			.mockImplementationOnce(() => {
+				const events = createAssistantMessageEventStream();
+				events.end({ role: "assistant", content: [], stopReason: "error", errorMessage: "prompt is too long: 10 tokens > 5 maximum", usage, api: "openai-completions", provider: "test", model: "test-model", timestamp: Date.now() } as never);
+				return events;
+			})
+			.mockImplementationOnce(() => toolEvents({ summary, quotes: [], retire: [] }));
+		const recovered: any = await before(createFakeExtension(overflow))?.(compactEvent("threshold"), context());
+		expect(recovered.compaction.summary).toContain("Agentic snapshot extraction was used.");
+		const generic = vi.fn().mockImplementation(() => {
+			const events = createAssistantMessageEventStream();
+			events.end({ role: "assistant", content: [], stopReason: "error", errorMessage: "HTTP 500 synthetic", usage, api: "openai-completions", provider: "test", model: "test-model", timestamp: Date.now() } as never);
+			return events;
+		});
+		expect(await before(createFakeExtension(generic))?.(compactEvent("threshold"), context())).toBeUndefined();
+		expect(generic).toHaveBeenCalledOnce();
+	});
+
+	it("caps an oversized snapshot read", async () => {
+		const event: any = compactEvent("threshold");
+		for (let index = 0; index < 12; index++) event.branchEntries.push({ id: `extra-${index}`, parentId: "entry-1", timestamp: new Date(0).toISOString(), type: "message", message: { role: "user", content: `line ${index} stays bounded`, timestamp: index } });
+		let step = 0;
+		const stream = vi.fn().mockImplementation(() => {
+			step += 1;
+			if (step === 1) return streamEvents("partial", "length");
+			if (step === 2) return toolEvents({ startLine: 2, lineCount: 100 }, "read_snapshot");
+			return toolEvents({ summary, quotes: [], retire: [] });
+		});
+		await before(createFakeExtension(stream))?.(event, context());
+		const read = JSON.stringify((stream.mock.calls[2]![1] as any).messages);
+		expect(read.split("line ").length - 1).toBeLessThanOrEqual(8);
+		expect(read).not.toContain("line 11");
+	});
+
+	it("returns to native fallback when the final submission is length-limited", async () => {
+		let step = 0;
+		const stream = vi.fn().mockImplementation(() => {
+			step += 1;
+			return step === 1 ? streamEvents("partial", "length") : toolEvents({ summary, quotes: [], retire: [] }, "submit_continuity", "length");
+		});
+		const ctx = context();
+		expect(await before(createFakeExtension(stream))?.(compactEvent("threshold"), ctx)).toBeUndefined();
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("incomplete-output"), "warning");
+		expect(stream).toHaveBeenCalledTimes(2);
 	});
 });

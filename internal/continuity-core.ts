@@ -1,10 +1,13 @@
-import { Type, type ToolCall, type Usage, uuidv7, validateToolCall } from "@earendil-works/pi-ai";
+import { join } from "node:path";
+import { isContextOverflow, Type, type ToolCall, type Usage, uuidv7, validateToolCall } from "@earendil-works/pi-ai";
 import { stream } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
-import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, getAgentDir, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { runSnapshotExtraction, type AgenticExtraction } from "./continuity-agentic.js";
 import { isReplayEligible } from "./continuity-eligibility.js";
 import { prepareEvidence, reduceSources, renderEvidence, selectEvidence, textTokens, type EvidenceContext, type EvidenceCoverage, type EvidenceReference } from "./continuity-evidence.js";
 import { createProgress, type ContinuityProgress } from "./continuity-progress.js";
+import { createSessionSnapshot } from "./continuity-snapshot.js";
 import { renderLatestStep, selectLatestStep, STEP_CONTENT_TOKENS } from "./continuity-step.js";
 
 const MAX_ITEMS = 128;
@@ -181,6 +184,10 @@ async function receive(events: ReturnType<typeof stream>, signal: AbortSignal, p
 type FailureReason = "missing-model" | "auth-unavailable" | "model-error" | "incomplete-output"
 	| "invalid-schema" | "semantic-budget" | "input-budget" | "invalid-boundary" | "render-budget";
 
+class CapacityFailure {
+	constructor(readonly reason: FailureReason, readonly usage?: Usage, readonly usageIncomplete = false) {}
+}
+
 function unavailable(ctx: ExtensionContext, reason: FailureReason): undefined {
 	const message = `Continuity extraction unavailable (${reason}); Pi may attempt native compaction. Source-verified retention is not guaranteed on that path.`;
 	try {
@@ -232,10 +239,16 @@ interface SynthesisResult {
 	summary: string;
 	usage?: Usage;
 	files: ReturnType<typeof fileDetails>;
-	continuity: { version: 1; evidence: EvidenceReference[]; coverage: EvidenceCoverage; usageIncomplete?: true };
+	continuity: {
+		version: 1;
+		evidence: EvidenceReference[];
+		coverage: EvidenceCoverage;
+		usageIncomplete?: true;
+		agentic?: { entries: number; digest: string; rounds: number; readTokens: number; coverageIncomplete: boolean };
+	};
 }
 
-async function synthesize(event: SessionBeforeCompactEvent, ctx: ExtensionContext, streamModel: typeof stream, progress?: ContinuityProgress): Promise<SynthesisResult | "cancelled" | undefined> {
+async function synthesize(event: SessionBeforeCompactEvent, ctx: ExtensionContext, streamModel: typeof stream, progress?: ContinuityProgress): Promise<SynthesisResult | CapacityFailure | "cancelled" | undefined> {
 	if (event.signal.aborted) return "cancelled";
 	if (!ctx.model) return unavailable(ctx, "missing-model");
 	try {
@@ -301,7 +314,7 @@ async function synthesize(event: SessionBeforeCompactEvent, ctx: ExtensionContex
 		if (event.signal.aborted) return "cancelled";
 		let prompt = synthesisPrompt(event, evidence, budget, history, prefix, recap.text, laterInput);
 		while (textTokens(SUMMARY_SYSTEM_PROMPT) + textTokens(prompt + "\n\n" + correction) + toolTokens + generationAllowance + 4096 > contextWindow) {
-			if (!reduceSources(evidence)) return unavailable(ctx, "input-budget");
+			if (!reduceSources(evidence)) return new CapacityFailure("input-budget", combinedUsage, usageIncomplete);
 			prompt = synthesisPrompt(event, evidence, budget, history, prefix, recap.text, laterInput);
 		}
 		let value: ContinuityToolArguments | undefined;
@@ -319,8 +332,12 @@ async function synthesize(event: SessionBeforeCompactEvent, ctx: ExtensionContex
 			});
 			const response = await receive(events, event.signal, progress);
 			recordUsage(response.usage);
-			if (response.stopReason === "length") return unavailable(ctx, "incomplete-output");
-			if (response.stopReason !== "stop" && response.stopReason !== "toolUse") return unavailable(ctx, "model-error");
+			if (response.stopReason === "length") return new CapacityFailure("incomplete-output", combinedUsage, usageIncomplete);
+			if (response.stopReason !== "stop" && response.stopReason !== "toolUse") {
+				return isContextOverflow(response, contextWindow)
+					? new CapacityFailure("model-error", combinedUsage, usageIncomplete)
+					: unavailable(ctx, "model-error");
+			}
 			const toolCalls = response.content.filter((part): part is ToolCall => part.type === "toolCall");
 			const toolCall = toolCalls.length === 1 && toolCalls[0]!.name === CONTINUITY_TOOL_NAME ? toolCalls[0] : undefined;
 			if (!toolCall) {
@@ -335,43 +352,97 @@ async function synthesize(event: SessionBeforeCompactEvent, ctx: ExtensionContex
 			break;
 		}
 		if (!value) return unavailable(ctx, "invalid-schema");
-		if (JSON.stringify(value).length > rawTextLimit) return unavailable(ctx, "semantic-budget");
-		const summary = semanticSummary(value.summary);
-		if (!summary) return unavailable(ctx, "invalid-schema");
-		const selected = selectEvidence(evidence, value.quotes, value.retire);
-		const semantic = renderSummary(summary);
-		const baseCoverage = { ...evidence.coverage };
-		const noFiles = renderFiles(files, 0);
-		const scaffolding = renderEvidence([], { ...evidence, coverage: { ...baseCoverage, evidenceBudgetOmitted: selected.length, filesOmitted: noFiles.omitted } }, transcript, 0);
-		if (textTokens([semantic, scaffolding.section, noFiles.text, scaffolding.coverageText].join("\n\n")) > renderLimit) return unavailable(ctx, "semantic-budget");
-		if (textTokens([semantic, scaffolding.section, noFiles.text, scaffolding.coverageText, recap.text].join("\n\n")) > renderLimit) return unavailable(ctx, "render-budget");
-		let evidenceBudget = Math.min(1536, Math.max(0, renderLimit - textTokens(semantic) - recap.estimatedTokens));
-		let fileBudget = 512;
-		for (;;) {
-			const displayedFiles = renderFiles(files, fileBudget);
-			evidence.coverage = { ...baseCoverage, filesOmitted: displayedFiles.omitted };
-			const rendered = renderEvidence(selected, evidence, transcript, evidenceBudget);
-			const renderedSummary = [semantic, rendered.section, displayedFiles.text, rendered.coverageText, recap.text].join("\n\n");
-			const overflow = textTokens(renderedSummary) - renderLimit;
-			if (overflow <= 0) {
-				if (usageIncomplete) {
-					const message = "Compaction usage includes only reported requests and may underestimate total usage/cost.";
-					try {
-						if (ctx.hasUI) ctx.ui.notify(message, "warning");
-						else process.stderr.write(`[pi-continuity] ${message}\n`);
-					} catch { /* diagnostics must not prevent compaction */ }
-				}
-				return { summary: renderedSummary, files, usage: combinedUsage, continuity: { version: 1, evidence: rendered.evidence, coverage: evidence.coverage, ...(usageIncomplete ? { usageIncomplete: true } : {}) } };
-			}
-			if (displayedFiles.shown > 0 && fileBudget > 0) {
-				fileBudget = Math.max(0, fileBudget - overflow);
-				continue;
-			}
-			if (evidenceBudget === 0) return unavailable(ctx, "render-budget");
-			evidenceBudget = Math.max(0, evidenceBudget - overflow);
-		}
+		return renderAccepted(ctx, value, evidence, budget, files, transcript, recap, combinedUsage, usageIncomplete);
 	} catch (error) {
 		return event.signal.aborted || isAbort(error) ? "cancelled" : unavailable(ctx, "model-error");
+	}
+}
+
+function renderAccepted(
+	ctx: ExtensionContext,
+	value: ContinuityToolArguments,
+	evidence: EvidenceContext,
+	budget: Budget,
+	files: { readFiles: string[]; modifiedFiles: string[] },
+	transcript: string | undefined,
+	recap: ReturnType<typeof renderLatestStep>,
+	usage: Usage | undefined,
+	usageIncomplete: boolean,
+	agent?: AgenticExtraction,
+): SynthesisResult | undefined {
+	if (JSON.stringify(value).length > budget.rawTextLimit) return unavailable(ctx, "semantic-budget");
+	const summary = semanticSummary(value.summary);
+	if (!summary) return unavailable(ctx, "invalid-schema");
+	const selected = selectEvidence(evidence, value.quotes, value.retire);
+	const semantic = renderSummary(summary);
+	const agentic = agent ? {
+		entries: agent.entries, digest: agent.digest, rounds: agent.rounds, readTokens: agent.readTokens, coverageIncomplete: agent.coverageIncomplete,
+	} : undefined;
+	const extraction = agentic
+		? ["## Extraction", "Agentic snapshot extraction was used. Bounds are not complete semantic coverage.", JSON.stringify(agentic)].join("\n")
+		: "";
+	const baseCoverage = { ...evidence.coverage };
+	const noFiles = renderFiles(files, 0);
+	const scaffolding = renderEvidence([], { ...evidence, coverage: { ...baseCoverage, evidenceBudgetOmitted: selected.length, filesOmitted: noFiles.omitted } }, transcript, 0);
+	const floor = [semantic, extraction, scaffolding.section, noFiles.text, scaffolding.coverageText].filter(Boolean);
+	if (textTokens([...floor, recap.text].join("\n\n")) > budget.renderLimit && textTokens(floor.join("\n\n")) > budget.renderLimit) return unavailable(ctx, "semantic-budget");
+	if (textTokens([...floor, recap.text].join("\n\n")) > budget.renderLimit) return unavailable(ctx, "render-budget");
+	let evidenceBudget = Math.min(1536, Math.max(0, budget.renderLimit - textTokens(semantic) - textTokens(extraction) - recap.estimatedTokens));
+	let fileBudget = 512;
+	for (;;) {
+		const displayedFiles = renderFiles(files, fileBudget);
+		evidence.coverage = { ...baseCoverage, filesOmitted: displayedFiles.omitted };
+		const rendered = renderEvidence(selected, evidence, transcript, evidenceBudget);
+		const renderedSummary = [semantic, extraction, rendered.section, displayedFiles.text, rendered.coverageText, recap.text].filter(Boolean).join("\n\n");
+		const overflow = textTokens(renderedSummary) - budget.renderLimit;
+		if (overflow <= 0) {
+			if (usageIncomplete) {
+				const message = "Compaction usage includes only reported requests and may underestimate total usage/cost.";
+				try {
+					if (ctx.hasUI) ctx.ui.notify(message, "warning");
+					else process.stderr.write(`[pi-continuity] ${message}\n`);
+				} catch { /* diagnostics must not prevent compaction */ }
+			}
+			return {
+				summary: renderedSummary, files, usage,
+				continuity: { version: 1, evidence: rendered.evidence, coverage: evidence.coverage, ...(usageIncomplete ? { usageIncomplete: true } : {}), ...(agentic ? { agentic } : {}) },
+			};
+		}
+		if (displayedFiles.shown > 0 && fileBudget > 0) {
+			fileBudget = Math.max(0, fileBudget - overflow);
+			continue;
+		}
+		if (evidenceBudget === 0) return unavailable(ctx, "render-budget");
+		evidenceBudget = Math.max(0, evidenceBudget - overflow);
+	}
+}
+
+async function recoverCapacity(event: SessionBeforeCompactEvent, ctx: ExtensionContext, streamModel: typeof stream, progress: ContinuityProgress | undefined, failure: CapacityFailure): Promise<SynthesisResult | "cancelled" | undefined> {
+	if (event.signal.aborted) return "cancelled";
+	if (!ctx.model || !positiveInteger(ctx.model.contextWindow)) return undefined;
+	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model).catch(() => undefined);
+	if (event.signal.aborted) return "cancelled";
+	if (!auth?.ok) return undefined;
+	const snapshot = createSessionSnapshot(ctx.sessionManager?.getHeader?.() ?? null, event.branchEntries, join(getAgentDir(), "continuity-snapshots"));
+	if (!snapshot) return undefined;
+	try {
+		const reserve = event.preparation.settings?.reserveTokens;
+		const maxTokens = Math.min(positiveInteger(ctx.model.maxTokens) ? ctx.model.maxTokens : 1024, positiveInteger(reserve) ? reserve : 1024, 4096);
+		const agent = await runSnapshotExtraction({
+			streamModel, model: ctx.model, auth, signal: event.signal, lines: snapshot.lines, entries: snapshot.entries, digest: snapshot.digest,
+			tool: continuityTool, contextWindow: ctx.model.contextWindow, maxTokens, progress,
+		});
+		if (agent === "cancelled" || !agent) return agent;
+		const evidence = prepareEvidence(event);
+		if (!evidence) return unavailable(ctx, "invalid-boundary");
+		const contextWindow = ctx.model.contextWindow;
+		const renderLimit = Math.min(contextWindow, positiveInteger(reserve) ? reserve : contextWindow);
+		const generationAllowance = Math.min(renderLimit, positiveInteger(ctx.model.maxTokens) ? ctx.model.maxTokens : renderLimit);
+		const budget = { contextWindow, renderLimit, generationAllowance, hermesTarget: 0, responseTarget: 0, rawTextLimit: 16 * renderLimit };
+		const usage = failure.usage && agent.usage ? addUsage(failure.usage, agent.usage) : failure.usage ?? agent.usage;
+		return renderAccepted(ctx, agent.value, evidence, budget, fileDetails(event), undefined, renderLatestStep(selectLatestStep(event.branchEntries)), usage, failure.usageIncomplete || agent.usageIncomplete, agent);
+	} finally {
+		snapshot.remove();
 	}
 }
 
@@ -440,7 +511,9 @@ export function createContinuityExtension(dependencies: ContinuityDependencies) 
 			const progress = ctx.hasUI ? createProgress(ctx.ui) : undefined;
 			activeProgress = progress;
 			try {
-				const result = await synthesize(event, ctx, dependencies.stream, progress);
+				const ordinary = await synthesize(event, ctx, dependencies.stream, progress);
+				const result = ordinary instanceof CapacityFailure ? await recoverCapacity(event, ctx, dependencies.stream, progress, ordinary) : ordinary;
+				if (ordinary instanceof CapacityFailure && !result) unavailable(ctx, ordinary.reason);
 				if (result === "cancelled") {
 					if (request) request.cancelled = true;
 					return event.signal.aborted ? undefined : { cancel: true };
@@ -462,20 +535,23 @@ export function createContinuityExtension(dependencies: ContinuityDependencies) 
 		});
 
 		pi.registerCommand("continuity", {
-			description: "Compact with a dedicated continuity summary; add 'continue' to resume",
-			getArgumentCompletions: (prefix) => "continue".startsWith(prefix.trimStart())
-				? [{ value: "continue", label: "continue" }] : null,
+			description: "Compact and continue; add 'no-continue' to compact only",
+			getArgumentCompletions: (prefix) => {
+				const normalized = prefix.trimStart();
+				const options = ["continue", "no-continue"].filter((value) => value.startsWith(normalized));
+				return options.length ? options.map((value) => ({ value, label: value })) : null;
+			},
 			handler: async (args, ctx) => {
 				const mode = args.trim();
-				if (mode && mode !== "continue") {
-					ctx.ui.notify("Usage: /continuity [continue]", "warning");
+				if (mode && mode !== "continue" && mode !== "no-continue") {
+					ctx.ui.notify("Usage: /continuity [continue|no-continue]", "warning");
 					return;
 				}
 				if (manualPending) {
 					ctx.ui.notify("Continuity compaction is already pending.", "warning");
 					return;
 				}
-				const request = { continueAfterCommit: mode === "continue", cancelled: false };
+				const request = { continueAfterCommit: mode !== "no-continue", cancelled: false };
 				manualPending = request;
 				try {
 					ctx.compact({

@@ -15,16 +15,11 @@ const buildManifest = ".pi-continuity-host-e2e-build-v1.json";
 const requiredOutputs = [
 	"packages/chord/dist/index.js",
 	"packages/chord/dist/context/index.js",
-	"packages/session-backends/sqlite-node/dist/index.js",
-	"packages/protocol/dist/index.js",
-	"packages/client/dist/index.js",
-	"packages/server/dist/index.js",
 	"packages/telemetry/dist/index.js",
 	"packages/tui/dist/index.js",
 	"packages/ai/dist/index.js",
 	"packages/ai/dist/compat.js",
 	"packages/agent/dist/index.js",
-	"packages/agent/dist/node.js",
 	"packages/coding-agent/dist/index.js",
 ];
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -363,7 +358,8 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 			const system = context.systemPrompt ?? textOf({ messages: systemMessages });
 			const tools = context.tools ?? systemMessages.flatMap((message) => message.toolsAdded ?? []);
 			const text = textOf(context);
-			const kind = tools.some((tool) => tool.name === "submit_continuity") ? "plugin"
+			const kind = tools.some((tool) => tool.name === "scan_snapshot") ? "agent"
+				: tools.some((tool) => tool.name === "submit_continuity") ? "plugin"
 				: system.includes("Summarize one historical model step") ? "recap"
 				: system.includes("context summarization assistant") ? "native" : "assistant";
 			requests.push({ phase, kind, tools: tools.map((tool) => tool.name), maxTokens: options?.maxTokens ?? null, modelMaxTokens: model.maxTokens, stop: "stop" });
@@ -392,6 +388,15 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 				}
 				return fauxAssistantMessage("AI fixture: attempted test; final failure observed; repair remains unverified.");
 			}
+			if (kind === "agent") {
+				assert(options?.maxTokens > 0 && options.maxTokens <= 4096, `${phase}: agentic output allowance is bounded`);
+				assert(!system.includes(manager.getSessionFile()), `${phase}: agentic request must not receive the live session path`);
+				if (phase === "truncated") {
+					requests.at(-1).stop = "length";
+					return fauxAssistantMessage('{"summary":', { stopReason: "length" });
+				}
+				assert.fail(`${phase}: unexpected agentic fallback`);
+			}
 			if (kind === "plugin") {
 				assert.equal(options?.maxTokens, undefined, "main synthesis must not set maxTokens");
 				assert.equal(options?.apiKey, "host-e2e-faux-key", "compaction must reuse the runtime model auth");
@@ -406,7 +411,7 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 					return fauxAssistantMessage([], { stopReason: "aborted" });
 				}
 				if (phase === "duplicate" || phase === "continue-duplicate") await new Promise((release) => { duplicateRelease = release; });
-				if (["invalid-json", "native-failure", "continue-native-fallback", "continue-native-failure"].includes(phase)) return fauxAssistantMessage("invalid fixture JSON");
+				if (["invalid-json", "native-failure", "continue-native-fallback", "continue-default-native", "continue-native-failure"].includes(phase)) return fauxAssistantMessage("invalid fixture JSON");
 				if (phase === "empty") return fauxAssistantMessage("");
 				if (phase === "truncated") {
 					requests.at(-1).stop = "length";
@@ -566,8 +571,8 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 		session.subscribe((event) => { if (event.type === "tool_execution_start") toolExecutions++; });
 		await session.bindExtensions({ uiContext: createNotifier(notifications, widgetEvents, () => phase) });
 	}
-	async function manual(name, quotes = [], previousId, command = "/continuity") {
-		const continuing = command === "/continuity continue";
+	async function manual(name, quotes = [], previousId, command = "/continuity no-continue") {
+		const continuing = command !== "/continuity no-continue";
 		seedUser(`Continue synthetic analysis (${name}); do not use real tools.`);
 		const before = continuationCount();
 		start(name, quotes);
@@ -708,7 +713,7 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 			const before = continuationCount();
 			const previous = branchCompaction().id;
 			start(name);
-			await session.prompt("/continuity");
+			await session.prompt("/continuity no-continue");
 			await settle();
 			assert.equal(calls("plugin"), ["invalid-json", "empty"].includes(name) ? 3 : 1);
 			assert(calls("native") >= 1 && calls("native") <= 2, "native fallback may summarize both history and split-turn prefix");
@@ -725,7 +730,7 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 			const previous = branchCompaction().id;
 			const before = continuationCount();
 			start(name);
-			await session.prompt("/continuity");
+			await session.prompt("/continuity no-continue");
 			await settle();
 			assert.equal(calls("plugin"), name === "native-failure" ? 3 : 1);
 			assert.equal(calls("assistant"), 0);
@@ -739,13 +744,13 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 		const beforeDuplicate = continuationCount();
 		duplicateRelease = undefined;
 		start("duplicate");
-		await session.prompt("/continuity");
+		await session.prompt("/continuity no-continue");
 		const deadline = Date.now() + 10000;
 		while (!duplicateRelease) {
 			assert(Date.now() < deadline, "duplicate fixture did not reach extraction");
 			await new Promise((resolveTurn) => setTimeout(resolveTurn, 5));
 		}
-		await session.prompt("/continuity");
+		await session.prompt("/continuity no-continue");
 		duplicateRelease();
 		await settle();
 		assert.equal(calls("plugin"), 1);
@@ -763,6 +768,10 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 		assert.equal(continuedReference.end, continueConstraint.length);
 		assert(continued.details.modifiedFiles.includes(continueFixturePath));
 
+		const bareConstraint = "Preserve this bare continuity continuation exactly.";
+		seedUser(bareConstraint);
+		await manual("continue-default", [bareConstraint], continued.id, "/continuity");
+
 		seedUser("Explicit continuation native fallback fixture.");
 		const beforeContinueFallback = continuationCount();
 		const previousContinueFallback = branchCompaction().id;
@@ -776,6 +785,20 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 		assert.notEqual(branchCompaction().id, previousContinueFallback, "explicit fallback must commit before continuing");
 		assert.notEqual(branchCompaction().fromHook, true);
 		assertWidgetCleared("continue-native-fallback");
+
+		seedUser("Bare continuity native fallback fixture.");
+		const beforeDefaultFallback = continuationCount();
+		const previousDefaultFallback = branchCompaction().id;
+		start("continue-default-native");
+		await session.prompt("/continuity");
+		await settle();
+		assert.equal(calls("plugin"), 3);
+		assert(calls("native") >= 1 && calls("native") <= 2, "native fallback may summarize both history and split-turn prefix");
+		assert.equal(calls("assistant"), 1);
+		assert.equal(continuationCount(), beforeDefaultFallback + 1);
+		assert.notEqual(branchCompaction().id, previousDefaultFallback, "bare fallback must commit before continuing");
+		assert.notEqual(branchCompaction().fromHook, true);
+		assertWidgetCleared("continue-default-native");
 
 		for (const name of ["continue-native-failure", "continue-cancel"]) {
 			seedUser(`Explicit continuation failure fixture ${name}.`);
@@ -828,7 +851,7 @@ async function exerciseLifecycle({ hostRoot, pluginRoot, workRoot, label, sha })
 			assertWidgetLifecycle(name);
 		}
 		console.log(`[${label}] provider-boundary receipt ${JSON.stringify({ hostVersion, sha, boundary: "faux response factory after SDK normalization; not HTTP wire", phases: new Set(requests.map((request) => request.phase)).size, toolExecutions, preparations, requests })}`);
-		console.log(`[${label}] PASS at ${sha} (${hostVersion}): packed discovery; native eligibility parity and approved empty-message differences; excluded partials absent from original/AI/excerpt recaps; raw-step reselection across compactions, true 1000/2000 tool tail, no replay, unchanged host cut points; default compact-only and explicit compact-and-continue lifecycles; explicit user-request context; three rounds and JSONL reload; correction; branch isolation; native gap/fallback success and failure; cancellation/duplicate; threshold/overflow; auth/usage. Faux only; behavioral fidelity unverified.`);
+		console.log(`[${label}] PASS at ${sha} (${hostVersion}): packed discovery; native eligibility parity and approved empty-message differences; excluded partials absent from original/AI/excerpt recaps; raw-step reselection across compactions, true 1000/2000 tool tail, no replay, unchanged host cut points; default and explicit compact-and-continue lifecycles plus compact-only no-continue; explicit user-request context; three rounds and JSONL reload; correction; branch isolation; native gap/fallback success and failure; cancellation/duplicate; threshold/overflow; auth/usage. Faux only; behavioral fidelity unverified.`);
 	} finally {
 		duplicateRelease?.();
 		session?.dispose();

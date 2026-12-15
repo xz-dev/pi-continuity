@@ -12,7 +12,7 @@
 const WIDGET_KEY = "pi-continuity";
 const TICK_MS = 1000;
 
-export type ProgressPhase = "preparing" | "awaiting" | "receiving" | "rendering";
+export type ProgressPhase = "preparing" | "awaiting" | "receiving" | "rendering" | "exploring";
 export type ProgressState = ProgressPhase | "end";
 
 export interface ProgressUi {
@@ -29,6 +29,8 @@ export interface ContinuityProgress {
 	delta(chars: number): void;
 	/** RECEIVING|AWAITING -> RENDERING once the final message is available. */
 	rendering(): void;
+	/** RENDERING -> EXPLORING while the host scans or reads the snapshot. */
+	exploring(): void;
 	/** Any state -> END (terminal, idempotent): stop the clock and clear the widget. */
 	leave(): void;
 }
@@ -55,6 +57,7 @@ export function createProgress(ui: ProgressUi, now: () => number = Date.now): Co
 			case "awaiting": return `continuity: waiting for model · prompt ${formatTokens(promptTokens)} tokens · ${elapsed}s`;
 			case "receiving": return `continuity: receiving summary · ${formatTokens(estimateReceived(receivedChars))} tokens · ${elapsed}s`;
 			case "rendering": return `continuity: validating summary · ${elapsed}s`;
+			case "exploring": return `continuity: reading snapshot · ${elapsed}s`;
 			default: return "";
 		}
 	}
@@ -77,7 +80,7 @@ export function createProgress(ui: ProgressUi, now: () => number = Date.now): Co
 	return {
 		get state() { return state; },
 		prepared(tokens: number) {
-			if (state !== "preparing" && state !== "rendering") return;
+			if (state !== "preparing" && state !== "rendering" && state !== "exploring") return;
 			receivedChars = 0;
 			promptTokens = tokens;
 			transition("awaiting");
@@ -93,6 +96,10 @@ export function createProgress(ui: ProgressUi, now: () => number = Date.now): Co
 		rendering() {
 			if (state !== "receiving" && state !== "awaiting") return;
 			transition("rendering");
+		},
+		exploring() {
+			if (state !== "rendering") return;
+			transition("exploring");
 		},
 		leave() {
 			if (state === "end") return;

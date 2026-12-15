@@ -41,7 +41,7 @@ const root = resolve(import.meta.dirname, "..");
 const command = process.argv[2];
 const outputs = {
   hydrate: ["hydrate-count", []],
-  all: ["coding-build-count", ["packages/chord/dist/index.js", "packages/chord/dist/context/index.js", "packages/session-backends/sqlite-node/dist/index.js", "packages/protocol/dist/index.js", "packages/client/dist/index.js", "packages/server/dist/index.js", "packages/telemetry/dist/index.js", "packages/tui/dist/index.js", "packages/ai/dist/index.js", "packages/ai/dist/compat.js", "packages/agent/dist/index.js", "packages/agent/dist/node.js", "packages/coding-agent/dist/index.js"]],
+  all: ["coding-build-count", ["packages/chord/dist/index.js", "packages/chord/dist/context/index.js", "packages/telemetry/dist/index.js", "packages/tui/dist/index.js", "packages/ai/dist/index.js", "packages/ai/dist/compat.js", "packages/agent/dist/index.js", "packages/coding-agent/dist/index.js"]],
 };
 const [counter, files] = outputs[command];
 await appendFile(resolve(process.env.E2E_FIXTURE_COUNTER_ROOT, counter), "1\\n");
