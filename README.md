@@ -195,4 +195,4 @@ History, prior summaries, files and quotations are framed as untrusted data. Str
 
 ## License
 
-MIT
+Licensed under [AGPL-3.0-only](LICENSE). Code contributed before 49c0ac5 was released under the MIT License (see [LICENSE-MIT](LICENSE-MIT)); those notices are retained.
