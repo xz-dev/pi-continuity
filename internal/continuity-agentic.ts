@@ -1,4 +1,5 @@
-import { Type, type ToolCall, type Usage, uuidv7, validateToolCall } from "@earendil-works/pi-ai";
+import { type ToolCall, type Usage, uuidv7, validateToolCall } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import type { stream } from "@earendil-works/pi-ai/compat";
 import { textTokens } from "./continuity-evidence.js";
 import type { ContinuityProgress } from "./continuity-progress.js";

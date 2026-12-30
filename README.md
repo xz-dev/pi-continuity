@@ -6,7 +6,7 @@ The model proposes what to retain. Code verifies each selected quotation against
 
 ## Compatibility and installation
 
-Version 0.2.0 requires Node.js 22.19.0 or newer and Pi 0.82.0 or newer. Unit tests use pinned Pi 0.85.1 development packages; the host verification below identifies the specific revisions tested, not a guarantee about every future release.
+Version 0.2.0 requires Node.js 22.19.0 or newer and Pi 0.82.0 or newer. Unit tests use pinned Pi 1.12.0 development packages; the host verification below identifies the specific revisions tested, not a guarantee about every future release.
 
 ```sh
 pi install git:github.com/xz-dev/pi-continuity
@@ -76,7 +76,7 @@ Pi's actual summary text contains the six semantic sections, **Original user evi
 
 Fresh history, split-turn prefixes, latest-step recaps, new file paths and content-derived budgets share one admission rule. The host's public `convertToLlm` handles context-excluded executions; a small local predicate mirrors Pi's whole-message exclusions for assistant `error`/`aborted` responses, even when they contain partial text or tool calls. Actual failed tool results and eligible `length` replies remain sources. Empty messages are also excluded, except actual tool results and content carrying tool calls, required signatures or unknown blocks. Hidden reasoning and signatures still are not exposed in textual projections.
 
-Native comparison tests cover the pinned Pi 0.85.1 development packages and the fixed cached upstream/xz-dev 1.10.0 hosts listed below. Continuity intentionally excludes empty messages even on the older/upstream hosts that retain them; this is not exact cross-version parity. The extension uses local rules because `transformMessages` is not available through the tested extension loaders. Tests use that native converter only as a comparison, never as source evidence: its synthetic missing-result placeholders are not recorded tool outcomes. These checks are not a guarantee for every future host or custom provider.
+Native comparison tests cover the pinned Pi 1.12.0 development packages and the fixed cached upstream/xz-dev 1.10.0 hosts listed below. Continuity intentionally excludes empty messages even on the older/upstream hosts that retain them; this is not exact cross-version parity. The extension uses local rules because `transformMessages` is not available through the tested extension loaders. Tests use that native converter only as a comparison, never as source evidence: its synthetic missing-result placeholders are not recorded tool outcomes. These checks are not a guarantee for every future host or custom provider.
 
 Only fresh derivation from available originals is covered. Previous summaries and compatible file metadata are carried without retroactive sanitization. Original records, entry IDs, retained context, cut points and usage accounting are unchanged. The extension does not rerun third-party context hooks or treat ordinary removal from the retained window as a replay prohibition. Pi's independently owned native fallback retains its own behavior.
 

@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { isContextOverflow, Type, type ToolCall, type Usage, uuidv7, validateToolCall } from "@earendil-works/pi-ai";
+import { isContextOverflow, type ToolCall, type Usage, uuidv7, validateToolCall } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { stream } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, getAgentDir, serializeConversation } from "@earendil-works/pi-coding-agent";
