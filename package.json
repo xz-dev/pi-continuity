@@ -44,6 +44,9 @@
     "@earendil-works/pi-coding-agent": ">=0.82.0",
     "typebox": "*"
   },
+  "overrides": {
+    "minimatch@11.0.13": "11.0.31"
+  },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-coding-agent": "1.12.0",
